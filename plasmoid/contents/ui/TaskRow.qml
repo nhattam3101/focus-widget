@@ -1,0 +1,157 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic as Controls
+
+Item {
+    id: row
+    required property Theme tokens
+    required property var task
+    property bool showSeparator: false
+    property bool compact: false
+    readonly property bool done: task.status === "Done"
+    signal editRequested()
+    signal deleteRequested()
+    signal statusRequested(string status)
+
+    implicitHeight: rowLayout.implicitHeight + tokens.xs
+    objectName: "taskRow"
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.bottomMargin: row.tokens.xs
+        radius: row.tokens.inputRadius
+        color: rowMouse.hovered || detail.visualFocus ? row.tokens.secondarySurface : "transparent"
+        border.color: detail.visualFocus ? row.tokens.accent : "transparent"
+        Behavior on color { ColorAnimation { duration: row.tokens.animationMs } }
+    }
+
+    HoverHandler { id: rowMouse }
+
+    RowLayout {
+        id: rowLayout
+        anchors.fill: parent
+        anchors.bottomMargin: row.tokens.xs
+        spacing: row.tokens.xs
+
+        CircularCheckBox {
+            objectName: "toggleDone"
+            tokens: row.tokens
+            taskStatus: row.task.status
+            Accessible.name: (checked ? "Reopen " : "Complete ") + row.task.title
+            onClicked: row.statusRequested(checked ? "Done" : "To Do")
+        }
+
+        Controls.ItemDelegate {
+            id: detail
+            objectName: "taskDetail"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            implicitHeight: implicitContentHeight + verticalPadding * 2
+            verticalPadding: row.tokens.xs
+            horizontalPadding: 0
+            Accessible.name: "Edit " + row.task.title
+            onClicked: row.editRequested()
+            Controls.ToolTip.visible: hovered && taskTitle.truncated
+            Controls.ToolTip.delay: 650
+            Controls.ToolTip.text: row.task.title
+            background: Item {}
+
+            contentItem: ColumnLayout {
+                spacing: 2
+                Text {
+                    id: taskTitle
+                    Layout.fillWidth: true
+                    color: row.done ? row.tokens.secondary : row.tokens.ink
+                    font.pixelSize: row.tokens.taskSize
+                    font.weight: Font.Medium
+                    font.strikeout: row.done
+                    text: row.task.title
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideRight
+                    maximumLineCount: row.compact ? 1 : 2
+                }
+                Text {
+                    Layout.fillWidth: true
+                    color: row.tokens.secondary
+                    font.pixelSize: row.tokens.captionSize
+                    text: row.task.category + (row.task.dueDate ? " · " + row.task.dueDate : "")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                }
+            }
+        }
+
+        Rectangle {
+            implicitWidth: priorityLabel.implicitWidth + row.tokens.md
+            implicitHeight: 20
+            radius: height / 2
+            color: row.task.priority === "High" ? row.tokens.highPill
+                   : row.task.priority === "Medium" ? row.tokens.mediumPill : row.tokens.lowPill
+
+            Text {
+                id: priorityLabel
+                anchors.centerIn: parent
+                text: row.task.priority
+                textFormat: Text.PlainText
+                color: text === "High" ? row.tokens.danger
+                       : text === "Medium" ? row.tokens.warning : row.tokens.success
+                font.pixelSize: row.tokens.captionSize
+                font.weight: Font.Medium
+            }
+        }
+
+        UiButton {
+            id: more
+            objectName: "taskMenuButton"
+            glyph: "more"
+            variant: "ghost"
+            tokens: row.tokens
+            Accessible.name: "Actions for " + row.task.title
+            onClicked: taskMenu.open()
+            UiMenu {
+                id: taskMenu
+                tokens: row.tokens
+                x: more.width - width
+                y: more.height + tokens.xs
+
+                UiMenuItem {
+                    objectName: "editFromMenu"
+                    tokens: row.tokens
+                    text: "Edit task"
+                    onTriggered: row.editRequested()
+                }
+                UiMenuItem {
+                    tokens: row.tokens
+                    visible: row.task.status !== "In Progress"
+                    height: visible ? implicitHeight : 0
+                    text: "Mark in progress"
+                    onTriggered: row.statusRequested("In Progress")
+                }
+                UiMenuItem {
+                    tokens: row.tokens
+                    text: row.done ? "Reopen task" : "Mark done"
+                    onTriggered: row.statusRequested(row.done ? "To Do" : "Done")
+                }
+                UiMenuItem {
+                    objectName: "deleteFromMenu"
+                    tokens: row.tokens
+                    destructive: true
+                    text: "Delete task…"
+                    onTriggered: row.deleteRequested()
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: row.showSeparator
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.leftMargin: 36
+        anchors.right: parent.right
+        anchors.rightMargin: row.tokens.xs
+        height: 1
+        color: row.tokens.separator
+    }
+}

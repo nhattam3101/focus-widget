@@ -1,0 +1,38 @@
+# Local credentials and environment overrides
+.env
+.env.*
+!.env.example
+/.aws/
+/.agents/
+/.codex/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Plasma settings, task exports, and local backups
+plasma-org.kde.plasma.desktop-appletsrc*
+tasks.json
+tasks.local.json
+tasks-export*.json
+focus-tasks-backup.*
+focus-tasks-rollback.*
+
+# Qt build output, caches, and widget packages
+/build/
+/build-*/
+/cmake-build-*/
+/dist/
+.cache/
+.qmlcache/
+*.qmlc
+*.jsc
+*.plasmoid
+
+# Local reference checkouts and editor files
+/references/
+*.user
+*.swp
+*~
+.DS_Store
+Thumbs.db

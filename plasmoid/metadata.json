@@ -1,0 +1,12 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Id": "io.github.nhattam3101.focustasks",
+        "Name": "Focus Tasks",
+        "Description": "A local task list for your KDE Plasma desktop",
+        "Icon": "knotes",
+        "Category": "Utilities",
+        "Version": "1.1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
