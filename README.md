@@ -76,3 +76,4 @@ Bộ test kiểm tra CRUD, Description nhiều dòng tiếng Việt, hạn khôn
 
 Tài liệu định dạng gói và cấu hình Plasma. [Plasma widget setup](https://develop.kde.org/docs/plasma/widget/setup/), [widget configuration](https://develop.kde.org/docs/plasma/widget/configuration/), [Plasma scripting API](https://develop.kde.org/docs/plasma/scripting/api/).
 # focus-widget
+# focus-widget
