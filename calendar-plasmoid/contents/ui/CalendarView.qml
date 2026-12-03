@@ -1,0 +1,988 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic as Controls
+import org.kde.kirigami as Kirigami
+import "CalendarDates.js" as Dates
+import "Tasks.js" as Tasks
+import "Seasons.js" as Seasons
+
+Controls.Pane {
+    id: view
+
+    required property QtObject plannerConfig
+    required property var repository
+    property var localClock: null
+    property string instanceId: ""
+    readonly property string localDay: localClock?.day || Seasons.calendarDay(now)
+    readonly property var seasonalSettings: repository.seasonalPreferences ?? Seasons.preferences
+    readonly property string activeSeason: Seasons.effectiveTheme(seasonalSettings, localDay)
+    readonly property string greeting: seasonalSettings.greeting
+        ? Seasons.greetingForTheme(activeSeason, localDay) : ""
+
+    // Plasma exposes the KConfig schema dynamically.
+    // qmllint disable missing-property
+    readonly property string themeMode: Seasons.appearance(plannerConfig.themeMode,
+        repository.legacyLightApplets?.includes(instanceId) ?? false)
+    function setTheme(mode: string) { plannerConfig.themeMode = mode }
+    // qmllint enable missing-property
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    readonly property color systemColor: Kirigami.Theme.backgroundColor
+    readonly property bool dark: Seasons.isDark(themeMode, systemColor)
+
+    property date now: new Date()
+    readonly property string today: localDay
+    property string selectedDay: today
+    property bool preferWeek: true
+    readonly property bool weekMode: preferWeek && width >= 600
+    property bool showUnscheduled: true
+    property var selectedEvent: null
+    property var taskToEdit: null
+    property bool deleteTaskOnOpen: false
+    property var dragPreview: null
+
+    readonly property string weekStart: Dates.monday(selectedDay)
+    readonly property var days: weekMode ? Array.from({ length: 7 }, (_, i) => Dates.addDays(weekStart, i))
+                                         : [selectedDay]
+    readonly property var categoryById: new Map(repository.categories.map(category => [category.id, category]))
+    readonly property var taskById: new Map(repository.tasks.map(task => [task.id, task]))
+    readonly property var unscheduledTasks: {
+        const scheduledIds = new Set(repository.schedules.map(schedule => schedule.taskId))
+        return repository.tasks.filter(task => task.status !== "Done" && !scheduledIds.has(task.id))
+    }
+    readonly property var dayModels: days.map(key => {
+        const schedules = repository.schedules.filter(schedule => Dates.onDay(schedule, key))
+        return { key: key, allDay: schedules.filter(schedule => schedule.isAllDay),
+                 timed: Dates.timedLayout(schedules.filter(schedule => !schedule.isAllDay), key) }
+    })
+    readonly property bool rangeEmpty: dayModels.every(day => !day.allDay.length && !day.timed.length)
+    readonly property real hourHeight: 54
+    readonly property real gutter: 46
+    readonly property real dayWidth: (Math.max(1, availableWidth - gutter)) / days.length
+
+    Layout.minimumWidth: 300
+    Layout.minimumHeight: 320
+    Layout.preferredWidth: 720
+    Layout.preferredHeight: 480
+    implicitWidth: 720
+    implicitHeight: 480
+    padding: width < 450 ? 10 : 14
+
+    Theme { id: theme; dark: view.dark; season: view.activeSeason }
+
+    palette.window: theme.surface
+    palette.base: theme.surface
+    palette.button: theme.secondarySurface
+    palette.buttonText: theme.ink
+    palette.text: theme.ink
+    palette.windowText: theme.ink
+    palette.highlight: theme.accentFill
+    palette.highlightedText: theme.accentInk
+    palette.placeholderText: theme.muted
+
+    background: Rectangle {
+        anchors.margins: 2
+        radius: theme.radius
+        color: theme.background
+        border.color: theme.border
+    }
+
+    Timer {
+        interval: 60000
+        repeat: true
+        running: view.visible
+        onTriggered: view.now = new Date()
+    }
+    Window.onActiveChanged: if (Window.active) {
+        localClock?.refresh()
+        view.now = new Date()
+    }
+
+    function moveRange(direction) {
+        selectedDay = Dates.addDays(selectedDay, direction * (weekMode ? 7 : 1))
+    }
+    function jumpToday() {
+        selectedDay = today
+        timeline.contentY = Math.max(0, Math.min(timeline.contentHeight - timeline.height,
+                                                  hourHeight * Math.max(0, now.getHours() - 1)))
+    }
+    function chooseDay() {
+        dateInput.text = selectedDay
+        dateDialog.open()
+        dateInput.forceActiveFocus()
+        dateInput.selectAll()
+    }
+    function rangeLabel() {
+        if (!weekMode)
+            return Qt.formatDate(Dates.dayDate(selectedDay), "ddd, d MMM yyyy")
+        const first = Dates.dayDate(weekStart)
+        const last = Dates.dayDate(Dates.addDays(weekStart, 6))
+        return Qt.formatDate(first, first.getFullYear() === last.getFullYear() ? "d MMM" : "d MMM yyyy")
+            + " – " + Qt.formatDate(last, "d MMM yyyy")
+    }
+    function openSchedule(taskId, schedule, day, minute) {
+        scheduleEditor.begin(taskId, schedule, day, minute)
+    }
+    function showActions(schedule) {
+        selectedEvent = schedule
+        eventMenu.x = Math.max(0, (width - eventMenu.width) / 2)
+        eventMenu.y = Math.max(0, (height - eventMenu.implicitHeight) / 2)
+        eventMenu.open()
+    }
+    function editEventTask(deleting) {
+        const task = taskById.get(selectedEvent?.taskId)
+        if (!task)
+            return
+        deleteTaskOnOpen = deleting
+        taskToEdit = task
+        taskDialog.open()
+    }
+
+    function gridSlot(scene, offset, allowMidnight) {
+        const visible = timeline.mapFromItem(null, scene.x, scene.y)
+        if (visible.y < 0 || visible.y >= timeline.height || visible.x < gutter || visible.x >= timeline.width)
+            return null
+        const point = grid.mapFromItem(null, scene.x, scene.y)
+        const column = Math.min(days.length - 1, Math.floor((point.x - gutter) / dayWidth))
+        const snapped = Math.round((point.y * 60 / hourHeight - offset) / Dates.step) * Dates.step
+        return { column: column, key: days[column],
+                 minute: Math.max(0, Math.min(allowMidnight ? 1440 : 1425, snapped)) }
+    }
+
+    function previewDrop(scene, offset, allowMidnight) {
+        dragPreview = gridSlot(scene, offset, allowMidnight)
+    }
+
+    function previewAllDay(scene) {
+        const p = allDay.mapFromItem(null, scene.x, scene.y)
+        if (p.x < gutter || p.x >= allDay.width || p.y < 0 || p.y >= allDay.height) {
+            dragPreview = null
+            return
+        }
+        const column = Math.min(days.length - 1, Math.floor((p.x - gutter) / dayWidth))
+        dragPreview = { column: column, key: days[column], allDay: true }
+    }
+
+    function finishDrag(schedule, taskId, edge, originalDay) {
+        const slot = dragPreview
+        dragPreview = null
+        if (!slot)
+            return
+        // Committing can replace the delegates that handled this gesture.
+        Qt.callLater(() => {
+            if (slot.allDay && schedule) {
+                const shift = (Date.parse(slot.key) - Date.parse(originalDay)) / 86400000
+                if (shift !== 0) {
+                    repository.saveSchedule({ id: schedule.id,
+                        startDateTime: Dates.addDays(schedule.startDateTime, shift),
+                        endDateTime: Dates.addDays(schedule.endDateTime, shift) }, true, {})
+                }
+                return
+            }
+            const instant = Dates.timeOn(slot.key, slot.minute)
+            if (!instant)
+                return
+            if (!schedule) {
+                openSchedule(taskId, null, slot.key, slot.minute)
+                return
+            }
+            const fields = { id: schedule.id }
+            if (edge === "start") {
+                fields.startDateTime = instant.toISOString()
+            } else if (edge === "end") {
+                fields.endDateTime = instant.toISOString()
+            } else {
+                const duration = Date.parse(schedule.endDateTime) - Date.parse(schedule.startDateTime)
+                fields.startDateTime = instant.toISOString()
+                fields.endDateTime = new Date(instant.getTime() + duration).toISOString()
+            }
+            repository.saveSchedule(fields, true, {})
+        })
+    }
+
+    CategoryEditor {
+        id: categoriesDialog
+        parent: view
+        anchors.centerIn: parent
+        tokens: theme
+        repository: view.repository
+    }
+
+    AppearanceSettings {
+        id: appearanceDialog
+        parent: view
+        anchors.centerIn: parent
+        tokens: theme
+        repository: view.repository
+        appearance: view.themeMode
+        systemColor: view.systemColor
+        localDay: view.localDay
+        onAppearanceSaved: mode => view.setTheme(mode)
+    }
+
+    ScheduleEditor {
+        id: scheduleEditor
+        objectName: "scheduleEditor"
+        parent: view
+        anchors.centerIn: parent
+        repository: view.repository
+        tokens: theme
+    }
+
+    Controls.Dialog {
+        id: dateDialog
+        parent: view
+        anchors.centerIn: parent
+        width: Math.min(270, view.availableWidth)
+        title: "Go to date"
+        modal: true
+        dim: false
+        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        onOpened: dateError.text = ""
+        onAccepted: {
+            if (dateInput.text && Tasks.validDate(dateInput.text))
+                view.selectedDay = dateInput.text
+            else {
+                open()
+                dateError.text = "Use a real date in YYYY-MM-DD format."
+                dateInput.forceActiveFocus()
+            }
+        }
+        contentItem: ColumnLayout {
+            Controls.TextField {
+                id: dateInput
+                objectName: "calendarDateInput"
+                Layout.fillWidth: true
+                placeholderText: "YYYY-MM-DD"
+                Accessible.name: "Date"
+                onAccepted: dateDialog.accept()
+            }
+            Label {
+                id: dateError
+                color: theme.danger
+                visible: text !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+
+    UiMenu {
+        id: eventMenu
+        parent: view
+        tokens: theme
+        readonly property var task: view.taskById.get(view.selectedEvent?.taskId)
+        UiMenuItem {
+            objectName: "editCalendarTask"
+            tokens: theme
+            text: "Edit task…"
+            enabled: !!eventMenu.task
+            onTriggered: view.editEventTask(false)
+        }
+        UiMenuItem {
+            objectName: "editCalendarSchedule"
+            tokens: theme
+            text: "Edit schedule…"
+            enabled: !!eventMenu.task
+            onTriggered: view.openSchedule("", view.selectedEvent, view.selectedDay, 540)
+        }
+        UiMenuItem {
+            objectName: "toggleCalendarStatus"
+            tokens: theme
+            text: eventMenu.task?.status === "Done" ? "Reopen task" : "Mark completed"
+            enabled: !!eventMenu.task
+            onTriggered: view.repository.editTask(eventMenu.task.id,
+                { status: eventMenu.task.status === "Done" ? "To Do" : "Done" })
+        }
+        UiMenuItem {
+            objectName: "removeCalendarSchedule"
+            tokens: theme
+            text: "Remove schedule…"
+            destructive: true
+            enabled: !!eventMenu.task
+            onTriggered: removeDialog.open()
+        }
+        UiMenuItem {
+            objectName: "deleteCalendarTask"
+            tokens: theme
+            text: "Delete task…"
+            destructive: true
+            enabled: !!eventMenu.task
+            onTriggered: view.editEventTask(true)
+        }
+    }
+
+    Controls.Dialog {
+        id: removeDialog
+        objectName: "removeScheduleDialog"
+        parent: view
+        anchors.centerIn: parent
+        width: Math.min(290, view.availableWidth)
+        title: "Remove this schedule?"
+        modal: true
+        dim: false
+        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        onAccepted: view.repository.removeSchedule(view.selectedEvent.id)
+        contentItem: Label {
+            text: "The task and its other schedules will be kept."
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    Controls.Dialog {
+        id: taskDialog
+        parent: view
+        anchors.centerIn: parent
+        width: Math.min(460, view.availableWidth)
+        height: Math.min(420, view.availableHeight)
+        modal: true
+        dim: false
+        background: Rectangle {
+            radius: theme.cardRadius
+            color: theme.surface
+            border.color: theme.border
+        }
+        onClosed: view.taskToEdit = null
+        contentItem: Loader {
+            active: view.taskToEdit !== null
+            sourceComponent: TaskEditor {
+                id: taskEditor
+                tokens: theme
+                task: view.taskToEdit
+                repository: view.repository
+                existing: true
+                confirmOnOpen: view.deleteTaskOnOpen
+                hasSchedules: true
+                onCanceled: taskDialog.close()
+                onSaved: fields => {
+                    if (view.repository.editTask(task.id, Tasks.changes(task, fields)))
+                        taskDialog.close()
+                    else
+                        errorText = view.repository.error
+                }
+                onRemoved: taskId => {
+                    if (view.repository.deleteTask(taskId))
+                        taskDialog.close()
+                    else
+                        errorText = view.repository.error
+                }
+            }
+        }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 5
+
+        SeasonalHeader {
+            id: seasonalHeader
+            Layout.fillWidth: true
+            tokens: theme
+            intensity: view.seasonalSettings.intensity
+            compact: view.height < 400
+            greeting: view.greeting
+            animations: view.seasonalSettings.animations
+            wide: true
+            contentItem: RowLayout {
+                spacing: 8
+                Item {
+                    Layout.preferredWidth: view.activeSeason !== "default" && !seasonalHeader.styled ? 45 : 32
+                    Layout.preferredHeight: 32
+                    Image {
+                        source: "../images/calendar.png"
+                        width: 32; height: 32
+                        fillMode: Image.PreserveAspectFit
+                        mipmap: true
+                    }
+                    SeasonalDecoration {
+                        x: 31; y: 1
+                        width: 14; height: 14
+                        tokens: theme
+                        ornament: true
+                        visible: view.activeSeason !== "default" && !seasonalHeader.styled
+                        objectName: "calendarSeasonEmblem"
+                        animate: view.seasonalSettings.animations && !seasonalHeader.styled
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Label {
+                        Layout.fillWidth: true
+                        text: "Weekly Planner"
+                        color: seasonalHeader.titleColor
+                        elide: Text.ElideRight
+                        font.pixelSize: 18
+                        font.weight: Font.DemiBold
+                    }
+                }
+                UiButton {
+                    objectName: "manageCalendarCategories"
+                    glyph: "tag"
+                    tooltip: "Manage categories"
+                    variant: seasonalHeader.styled ? "neutral" : "ghost"
+                    tokens: theme
+                    enabled: view.repository.ready
+                    onClicked: categoriesDialog.begin(Tasks.defaultCategory(view.repository.categories), true)
+                }
+                UiButton {
+                    id: themeButton
+                    objectName: "calendarTheme"
+                    glyph: view.dark ? "moon" : "sun"
+                    Accessible.name: "Appearance"
+                    tokens: theme
+                    variant: seasonalHeader.styled ? "neutral" : "ghost"
+                    onClicked: appearanceMenu.open()
+                    UiMenu {
+                        id: appearanceMenu
+                        tokens: theme
+                        x: themeButton.width - width
+                        y: themeButton.height
+                        AppearanceOption { text: "Light"; mode: "light" }
+                        AppearanceOption { text: "Dark"; mode: "dark" }
+                        AppearanceOption { text: "Follow System"; mode: "system" }
+                        UiMenuItem {
+                            tokens: theme
+                            objectName: "calendarAppearanceSettings"
+                            text: "Appearance settings…"
+                            onTriggered: appearanceDialog.begin()
+                        }
+                    }
+                }
+                UiButton {
+                    objectName: "calendarAdd"
+                    glyph: "plus"
+                    variant: "primary"
+                    tokens: theme
+                    Accessible.name: "Schedule a task"
+                    enabled: view.repository.ready
+                    onClicked: view.openSchedule("", null, view.selectedDay, 540)
+                }
+            }
+        }
+
+        RowLayout {
+            spacing: view.width < 420 ? 3 : 6
+            UiButton {
+                objectName: "calendarPrevious"
+                glyph: "previous"
+                controlHeight: 25
+                tokens: theme
+                Accessible.name: view.weekMode ? "Previous week" : "Previous day"
+                onClicked: view.moveRange(-1)
+            }
+            UiButton {
+                objectName: "calendarNext"
+                glyph: "next"
+                controlHeight: 25
+                tokens: theme
+                Accessible.name: view.weekMode ? "Next week" : "Next day"
+                onClicked: view.moveRange(1)
+            }
+            UiButton {
+                objectName: "calendarToday"
+                text: "Today"
+                controlHeight: 25
+                tokens: theme
+                onClicked: view.jumpToday()
+            }
+            Controls.ToolButton {
+                objectName: "calendarDate"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 42
+                text: view.rangeLabel()
+                Accessible.name: "Go to date. " + text
+                onClicked: view.chooseDay()
+                contentItem: Label {
+                    text: view.rangeLabel()
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                    font.weight: Font.DemiBold
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: parent.hovered || parent.visualFocus ? theme.hover : "transparent"
+                }
+            }
+            UiButton {
+                objectName: "calendarWeek"
+                visible: view.width >= 600
+                text: "Week"
+                checkable: false
+                checked: view.weekMode
+                controlHeight: 25
+                tokens: theme
+                onClicked: view.preferWeek = true
+            }
+            UiButton {
+                objectName: "calendarDay"
+                visible: view.width >= 600
+                text: "Day"
+                checkable: false
+                checked: !view.weekMode
+                controlHeight: 25
+                tokens: theme
+                onClicked: view.preferWeek = false
+            }
+        }
+
+        Label {
+            objectName: "calendarStatus"
+            visible: text !== ""
+            Layout.fillWidth: true
+            text: view.repository.error || (view.rangeEmpty
+                ? (view.repository.schedules.length === 0 ? "No schedules yet"
+                   : view.weekMode ? "Nothing scheduled this week" : "Nothing scheduled this day") : "")
+            color: view.repository.error ? theme.danger : theme.secondary
+            elide: Text.ElideRight
+        }
+
+        Row {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 27
+            Item { width: view.gutter; height: 1 }
+            Repeater {
+                model: view.days
+                delegate: Controls.Button {
+                    id: dayButton
+                    required property string modelData
+                    width: view.dayWidth
+                    height: 27
+                    text: Qt.formatDate(Dates.dayDate(modelData), view.weekMode ? "ddd d" : "dddd, d MMMM")
+                    Accessible.name: "Select " + Qt.formatDate(Dates.dayDate(modelData), "dddd, d MMMM yyyy")
+                    onClicked: view.selectedDay = modelData
+                    onDoubleClicked: view.preferWeek = false
+                    contentItem: Label {
+                        text: dayButton.text
+                        color: dayButton.modelData === view.today ? theme.accent : theme.ink
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                    background: Rectangle {
+                        radius: 9
+                        color: dayButton.hovered || dayButton.visualFocus ? theme.hover
+                            : dayButton.modelData === view.selectedDay
+                                ? Qt.tint(theme.surface, Qt.alpha(theme.accent, 0.11)) : "transparent"
+                    }
+                }
+            }
+        }
+
+        Flickable {
+            id: allDay
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(view.height < 430 ? 50 : 76, contentHeight)
+            contentHeight: 24 * Math.max(1, ...view.dayModels.map(day => day.allDay.length))
+            contentWidth: width
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+
+            Row {
+                Label {
+                    width: view.gutter
+                    height: 24
+                    text: "All day"
+                    color: theme.secondary
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Repeater {
+                    model: view.dayModels
+                    delegate: Column {
+                        id: allDayColumn
+                        required property var modelData
+                        width: view.dayWidth
+                        height: Math.max(1, implicitHeight)
+
+                        Repeater {
+                            model: allDayColumn.modelData.allDay
+                            delegate: EventCard {
+                                required property var modelData
+                                schedule: modelData
+                                dayKey: allDayColumn.modelData.key
+                                width: view.dayWidth - 3
+                                height: 23
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: view.dragPreview?.allDay ?? false
+                x: view.gutter + view.dayWidth * (view.dragPreview?.column ?? 0) + 2
+                width: view.dayWidth - 4
+                height: 3
+                radius: 2
+                color: theme.accent
+                z: 5
+            }
+        }
+
+        Flickable {
+            id: timeline
+            objectName: "calendarTimeline"
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            Layout.minimumHeight: 40
+            clip: true
+            contentWidth: width
+            contentHeight: 24 * view.hourHeight
+            contentY: 8 * view.hourHeight
+            boundsBehavior: Flickable.StopAtBounds
+            Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+
+            Item {
+                id: grid
+                width: timeline.width
+                height: timeline.contentHeight
+
+                Repeater {
+                    model: 24
+                    delegate: Item {
+                        required property int index
+                        y: index * view.hourHeight
+                        width: grid.width
+                        height: view.hourHeight
+                        Label {
+                            width: view.gutter - 7
+                            text: Dates.timeText(parent.index * 60)
+                            color: theme.secondary
+                            horizontalAlignment: Text.AlignRight
+                            font.pixelSize: 10
+                        }
+                        Rectangle {
+                            x: view.gutter
+                            width: parent.width - x
+                            height: 1
+                            color: theme.separator
+                        }
+                    }
+                }
+
+                Repeater {
+                    model: view.dayModels
+                    delegate: Item {
+                        id: dayColumn
+                        required property var modelData
+                        required property int index
+                        width: view.dayWidth
+                        height: grid.height
+                        x: view.gutter + index * width
+
+                        Rectangle {
+                            width: 1
+                            height: parent.height
+                            color: theme.separator
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            color: Qt.alpha(theme.accent, 0.045)
+                            visible: dayColumn.modelData.key === view.today
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: view.repository.ready
+                            onClicked: point => {
+                                const minute = Math.min(1425, Math.floor(point.y / view.hourHeight * 4) * Dates.step)
+                                view.openSchedule("", null, dayColumn.modelData.key, minute)
+                            }
+                        }
+
+                        Repeater {
+                            model: dayColumn.modelData.timed
+                            delegate: EventCard {
+                                required property var modelData
+                                schedule: modelData.schedule
+                                block: modelData
+                                dayKey: dayColumn.modelData.key
+                                width: Math.max(1, (dayColumn.width - 3) / modelData.columns - 2)
+                                x: 2 + modelData.column * ((dayColumn.width - 3) / modelData.columns)
+                                y: modelData.from * view.hourHeight / 60
+                                height: Math.max(12, (modelData.to - modelData.from) * view.hourHeight / 60 - 1)
+                            }
+                        }
+
+                        Rectangle {
+                            visible: dayColumn.modelData.key === view.today
+                            y: Dates.minuteOf(view.now) * view.hourHeight / 60
+                            width: parent.width
+                            height: 1.5
+                            color: theme.accent
+                            z: 2
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 5; height: 5; radius: 2.5
+                                color: theme.accent
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: view.dragPreview !== null && !view.dragPreview.allDay
+                    x: view.gutter + view.dayWidth * (view.dragPreview?.column ?? 0) + 2
+                    y: (view.dragPreview?.minute ?? 0) * view.hourHeight / 60
+                    width: view.dayWidth - 4
+                    height: 7
+                    radius: 3
+                    color: theme.accent
+                    z: 5
+                }
+            }
+        }
+
+        UiButton {
+            objectName: "toggleUnscheduled"
+            Layout.alignment: Qt.AlignLeft
+            tokens: theme
+            variant: "ghost"
+            controlHeight: 25
+            text: (view.showUnscheduled ? "▾  " : "▸  ") + "Unscheduled   " + view.unscheduledTasks.length
+            onClicked: view.showUnscheduled = !view.showUnscheduled
+        }
+
+        Label {
+            visible: view.showUnscheduled && view.unscheduledTasks.length === 0
+            color: theme.secondary
+            text: "No unscheduled tasks"
+        }
+
+        ListView {
+            id: unscheduled
+            objectName: "calendarUnscheduled"
+            visible: view.showUnscheduled && count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(view.height * 0.19, contentHeight)
+            spacing: 3
+            clip: true
+            model: view.unscheduledTasks
+            boundsBehavior: Flickable.StopAtBounds
+            Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+
+            delegate: Controls.ItemDelegate {
+                id: unscheduledItem
+                required property var modelData
+                width: ListView.view.width - 6
+                height: 25
+                text: modelData.title
+                Accessible.name: "Schedule " + text
+                onClicked: view.openSchedule(modelData.id, null, view.selectedDay, 540)
+                DragHandler {
+                    id: unscheduledDrag
+                    target: null
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onActiveTranslationChanged: {
+                        if (active)
+                            view.previewDrop(centroid.scenePosition, 0, false)
+                    }
+                    onActiveChanged: {
+                        if (!active)
+                            view.finishDrag(null, unscheduledItem.modelData.id, "")
+                    }
+                    onCanceled: view.dragPreview = null
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: unscheduledItem.hovered || unscheduledItem.visualFocus ? theme.hover : theme.secondarySurface
+                }
+                readonly property var category: view.categoryById.get(modelData.categoryId)
+                contentItem: RowLayout {
+                    spacing: 6
+                    Rectangle {
+                        Layout.preferredWidth: 6
+                        Layout.preferredHeight: 6
+                        radius: 3
+                        color: unscheduledItem.category?.color ?? theme.muted
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: unscheduledItem.text
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
+    component AppearanceOption: UiMenuItem {
+        required property string mode
+        objectName: "calendarTheme/" + mode
+        tokens: theme
+        checkable: true
+        checked: view.themeMode === mode
+        onTriggered: view.setTheme(mode)
+    }
+
+    component Label: Text {
+        color: theme.ink
+        textFormat: Text.PlainText
+        font.pixelSize: 12
+    }
+
+    component EventDrag: DragHandler {
+        id: handler
+        required property string edge
+        required property Item card
+        required property var schedule
+        property real offset: 0
+        target: null
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        grabPermissions: PointerHandler.CanTakeOverFromAnything | PointerHandler.ApprovesCancellation
+        onActiveChanged: {
+            if (active) {
+                offset = edge === "" ? viewEventOffset() : 0
+                view.previewDrop(centroid.scenePosition, offset, edge === "end")
+            } else {
+                view.finishDrag(schedule, schedule.taskId, edge)
+            }
+        }
+        onActiveTranslationChanged: {
+            if (active)
+                view.previewDrop(centroid.scenePosition, offset, edge === "end")
+        }
+        onCanceled: view.dragPreview = null
+
+        function viewEventOffset() {
+            const press = card.mapFromItem(null, centroid.scenePressPosition.x, centroid.scenePressPosition.y)
+            return press.y * 60 / view.hourHeight
+        }
+    }
+
+    component EventCard: Controls.Control {
+        id: event
+
+        required property var schedule
+        property var block: null
+        property string dayKey: ""
+        readonly property var task: view.taskById.get(schedule.taskId)
+        readonly property real gripHeight: height >= 25 ? 5 : 3
+        readonly property var categoryRecord: view.categoryById.get(task?.categoryId)
+        readonly property color category: theme.categoryColor(categoryRecord?.color ?? theme.accent)
+        readonly property string timeRange: {
+            if (schedule.isAllDay)
+                return "All day"
+            const start = new Date(schedule.startDateTime)
+            const end = new Date(schedule.endDateTime)
+            return Dates.timeText(Dates.minuteOf(start)) + "–" + Dates.timeText(Dates.minuteOf(end))
+        }
+
+        objectName: "event/" + schedule.id
+        focusPolicy: Qt.TabFocus
+        Accessible.role: Accessible.Button
+        Accessible.name: (task?.title ?? "") + ", " + timeRange + ", " + (task?.status ?? "")
+        Accessible.onPressAction: view.showActions(event.schedule)
+        Keys.onReturnPressed: view.showActions(event.schedule)
+        Keys.onSpacePressed: view.showActions(event.schedule)
+        hoverEnabled: true
+        leftPadding: 7
+        rightPadding: 3
+        topPadding: 0
+        bottomPadding: 0
+        clip: true
+
+        TapHandler {
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            gesturePolicy: TapHandler.WithinBounds
+            onTapped: view.showActions(event.schedule)
+        }
+
+        Item {
+            anchors.fill: parent
+            anchors.topMargin: event.block ? event.gripHeight : 0
+            anchors.bottomMargin: event.block ? event.gripHeight : 0
+            visible: !!event.block && !event.block.clippedStart
+            HoverHandler { cursorShape: Qt.OpenHandCursor }
+            EventDrag { card: event; schedule: event.schedule; edge: "" }
+        }
+        Item {
+            anchors.top: parent.top
+            width: parent.width
+            height: event.gripHeight
+            visible: !!event.block && !event.block.clippedStart
+            HoverHandler { cursorShape: Qt.SizeVerCursor }
+            EventDrag { card: event; schedule: event.schedule; edge: "start" }
+        }
+        Item {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: event.gripHeight
+            visible: !!event.block && !event.block.clippedEnd
+            HoverHandler { cursorShape: Qt.SizeVerCursor }
+            EventDrag { card: event; schedule: event.schedule; edge: "end" }
+        }
+
+
+
+        Item {
+            anchors.fill: parent
+            visible: event.schedule.isAllDay && view.weekMode
+            HoverHandler { cursorShape: Qt.OpenHandCursor }
+            DragHandler {
+                id: allDayDrag
+                target: null
+                enabled: event.schedule.isAllDay && view.weekMode
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                grabPermissions: PointerHandler.CanTakeOverFromAnything | PointerHandler.ApprovesCancellation
+                onActiveTranslationChanged: {
+                    if (active)
+                        view.previewAllDay(centroid.scenePosition)
+                }
+                onActiveChanged: {
+                    if (!active)
+                        view.finishDrag(event.schedule, event.schedule.taskId, "", event.dayKey)
+                }
+                onCanceled: view.dragPreview = null
+            }
+        }
+
+        Controls.ToolTip.visible: hovered
+        Controls.ToolTip.delay: 700
+        Controls.ToolTip.text: (task?.title ?? "") + " · " + timeRange + " · " + (categoryRecord?.name ?? "")
+            + " · " + (task?.status ?? "") + " · " + (task?.priority ?? "")
+
+        background: Rectangle {
+            radius: 6
+            color: event.hovered ? theme.categoryHover(event.category) : theme.categorySurface(event.category)
+            border.color: event.visualFocus ? theme.accent : "transparent"
+            Rectangle {
+                x: 2
+                y: 3
+                height: Math.max(0, parent.height - 6)
+                width: 2
+                radius: 1
+                color: event.category
+            }
+        }
+        contentItem: Column {
+            spacing: 0
+            Label {
+                width: parent.width
+                text: (event.task?.status === "Done" ? "✓ " : "") + (event.task?.title ?? "")
+                elide: Text.ElideRight
+                font.weight: Font.DemiBold
+                font.strikeout: event.task?.status === "Done"
+                font.pixelSize: 11
+            }
+            Label {
+                visible: !!event.block && event.height >= 29
+                width: parent.width
+                text: event.timeRange
+                color: theme.secondary
+                elide: Text.ElideRight
+                font.pixelSize: 10
+            }
+            Label {
+                visible: !!event.block && event.height >= 43
+                width: parent.width
+                text: view.weekMode ? event.categoryRecord?.name ?? ""
+                    : [event.categoryRecord?.name, event.task?.status, event.task?.priority].join(" · ")
+                color: theme.secondary
+                elide: Text.ElideRight
+                font.pixelSize: 10
+            }
+        }
+    }
+}

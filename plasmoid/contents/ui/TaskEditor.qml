@@ -8,9 +8,11 @@ ColumnLayout {
     id: editor
 
     required property var task
+    required property var repository
     required property bool existing
     required property bool confirmOnOpen
     required property Theme tokens
+    property bool hasSchedules: false
     property bool confirmingDelete: confirmOnOpen
     property string errorText: ""
 
@@ -59,7 +61,7 @@ ColumnLayout {
             return
         }
         const changes = { title: title.text.trim(), status: status.currentText,
-                          category: category.currentText, priority: priority.currentText, dueDate: dueDate }
+                          categoryId: category.selectedId, priority: priority.currentText, dueDate: dueDate }
         if (description.text !== "" || task.description !== undefined)
             changes.description = description.text.trim()
         saved(Object.assign({}, task, changes))
@@ -73,6 +75,23 @@ ColumnLayout {
             title.selectAll()
         }
     })
+
+    Component {
+        id: categoryDialogComponent
+        CategoryEditor {
+            parent: Controls.Overlay.overlay
+            anchors.centerIn: parent
+            tokens: editor.tokens
+            repository: editor.repository
+            Component.onCompleted: begin("", false)
+            onCategorySaved: id => category.selectedId = id
+            onClosed: destroy()
+        }
+    }
+
+    function createCategory() {
+        categoryDialogComponent.createObject(editor)
+    }
 
     component Caption: Text {
         color: editor.tokens.secondary
@@ -265,12 +284,16 @@ ColumnLayout {
 
                 Caption { text: "Category" }
                 Caption { text: "Priority" }
-                Selector {
+                CategorySelector {
                     id: category
                     objectName: "editorCategory"
                     Accessible.name: "Category"
-                    model: Tasks.categories
-                    currentIndex: Tasks.categories.indexOf(editor.task?.category)
+                    tokens: editor.tokens
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    categories: editor.repository.categories
+                    selectedId: editor.task?.categoryId ?? Tasks.defaultCategory(categories)
+                    onCreateRequested: editor.createCategory()
                 }
                 Selector {
                     id: priority
@@ -305,7 +328,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         visible: editor.confirmingDelete
-        text: editor.task?.title ?? ""
+        text: (editor.task?.title ?? "") + (editor.hasSchedules ? "\nIts calendar schedules will also be deleted." : "")
         textFormat: Text.PlainText
         color: editor.tokens.ink
         font.pixelSize: editor.tokens.taskSize
@@ -316,7 +339,7 @@ ColumnLayout {
 
     Text {
         Layout.fillWidth: true
-        visible: !editor.confirmingDelete && editor.errorText !== ""
+        visible: editor.errorText !== ""
         text: editor.errorText
         color: editor.tokens.danger
         font.pixelSize: editor.tokens.captionSize

@@ -13,11 +13,47 @@ Item {
         property string themeMode: "light"
     }
 
+    QtObject {
+        id: testRepository
+        readonly property var tasks: Tasks.read(config.tasksJson) ?? []
+        readonly property bool ready: Tasks.read(config.tasksJson) !== null
+        readonly property var schedules: []
+        readonly property var categories: [
+            { id: "daily", name: "Daily", color: "#D99A23", icon: "sun" },
+            { id: "university", name: "University", color: "#9564D9", icon: "graduation" },
+            { id: "code", name: "Code", color: "#007AFF", icon: "code" },
+            { id: "sport", name: "Sport", color: "#34A867", icon: "dumbbell" }
+        ]
+        readonly property string error: ""
+        function newId() { return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2) }
+        function createTask(task) {
+            config.tasksJson = JSON.stringify(Tasks.upsert(tasks, task))
+            return true
+        }
+        function editTask(id, changes) {
+            const original = tasks.find(task => task.id === id)
+            return original ? createTask(Object.assign({}, original, changes)) : false
+        }
+        function deleteTask(id) {
+            config.tasksJson = JSON.stringify(tasks.filter(task => task.id !== id))
+            return true
+        }
+        function bulk(action, selected) {
+            const before = tasks
+            config.tasksJson = JSON.stringify(Tasks.bulkUpdate(tasks, action))
+            return { before: before, action: action, count: selected.length }
+        }
+        function undo(token) {
+            config.tasksJson = JSON.stringify(Tasks.undoBulkUpdate(tasks, token.before, token.action))
+            return true
+        }
+    }
+
     Loader {
         id: widget
         width: 370
         height: 560
-        sourceComponent: FocusView { taskConfig: config }
+        sourceComponent: FocusView { taskConfig: config; repository: testRepository }
     }
 
     TestCase {
@@ -56,6 +92,130 @@ Item {
             tryVerify(() => widget.item !== null)
         }
 
+        function bulkFixture() {
+            const tasks = [
+                Object.assign(Tasks.create("todo", "Write summary"), { categoryId: "code" }),
+                Object.assign(Tasks.create("active", "Read docs"), { status: "In Progress", categoryId: "university" }),
+                Object.assign(Tasks.create("work-done", "Review changes"), { status: "Done", categoryId: "code" }),
+                Object.assign(Tasks.create("personal-done", "Plan next week"), { status: "Done", description: "Keep this note" })
+            ]
+            config.tasksJson = JSON.stringify(tasks)
+            return tasks
+        }
+
+        function test_clearCompletedFromGroup() {
+            const tasks = bulkFixture()
+            const filter = control("CodeFilter")
+            waitForRendering(filter)
+            mouseClick(filter)
+            compare(widget.item.categoryFilter, "code")
+            mouseClick(control("clearDoneGroup"))
+            compare(control("bulkConfirmationMessage").text,
+                    "Delete 2 completed tasks across all categories, regardless of the current filter? Any linked calendar schedules will also be deleted.")
+            mouseClick(control("cancelBulkDelete"))
+            compare(Tasks.read(config.tasksJson), tasks)
+            compare(!!widget.item.collapsedGroups.Done, false)
+
+            mouseClick(control("clearDoneGroup"))
+            mouseClick(control("confirmBulkDelete"))
+            compare(Tasks.read(config.tasksJson), tasks.slice(0, 2))
+            compare(widget.item.categoryFilter, "code")
+            compare(widget.item.progress.done, 0)
+            compare(widget.item.progress.total, 2)
+            compare(control("bulkNotice").text, "2 tasks deleted")
+
+            mouseClick(control("bulkButton"))
+            compare(control("clearCompleted").enabled, false)
+            keyClick(Qt.Key_Escape)
+            const quick = control("quickTitle")
+            mouseClick(quick)
+            quick.text = "New task after clearing"
+            keyClick(Qt.Key_Return)
+            const added = widget.item.tasks[0]
+            compare(added.title, "New task after clearing")
+            verify(widget.item.saveTask(Object.assign({}, tasks[0], { title: "Edited after clearing" })))
+            widget.item.removeTask(tasks[1].id)
+            mouseClick(control("undoBulkAction"))
+            compare(Tasks.read(config.tasksJson), [added,
+                Object.assign({}, tasks[0], { title: "Edited after clearing" }), tasks[2], tasks[3]])
+            compare(widget.item.progress.done, 2)
+            verify(!lookup("undoBulkAction").visible)
+        }
+
+        function test_removeAllAndEmptyState() {
+            const tasks = bulkFixture()
+            widget.width = 260
+            widget.height = 280
+            config.themeMode = "dark"
+            const filter = control("UniversityFilter")
+            waitForRendering(filter)
+            mouseClick(filter)
+            compare(widget.item.categoryFilter, "university")
+            mouseClick(control("bulkButton"))
+            const remove = control("removeAllTasks")
+            verify(remove.destructive)
+            mouseClick(remove)
+            const message = control("bulkConfirmationMessage")
+            compare(message.text, "Delete 4 tasks across all categories, regardless of the current filter? Any linked calendar schedules will also be deleted.")
+            mouseClick(control("confirmBulkDelete"))
+            compare(config.tasksJson, "[]")
+            compare(control("emptyTitle").text, "All clear")
+            compare(widget.item.progress.total, 0)
+            compare(control("bulkButton").enabled, true)
+            verify(control("undoBulkAction").enabled)
+
+            const quick = control("quickTitle")
+            mouseClick(quick)
+            quick.text = "New task after deleting all"
+            keyClick(Qt.Key_Return)
+            const added = widget.item.tasks[0]
+            compare(added.title, "New task after deleting all")
+            mouseClick(control("undoBulkAction"))
+            compare(Tasks.read(config.tasksJson), [added, ...tasks])
+            compare(widget.item.progress.total, 5)
+            compare(widget.item.progress.done, 2)
+        }
+
+        function test_completeAllAndUndo() {
+            const tasks = bulkFixture()
+            config.themeMode = "system"
+            mouseClick(control("DailyFilter"))
+            mouseClick(control("bulkButton"))
+            mouseClick(control("completeAll"))
+            compare(Tasks.read(config.tasksJson).map(task => task.status), ["Done", "Done", "Done", "Done"])
+            compare(widget.item.progress.percent, 100)
+            compare(control("bulkNotice").text, "2 tasks completed")
+            compare(widget.item.categoryFilter, "daily")
+            mouseClick(control("bulkButton"))
+            compare(control("completeAll").enabled, false)
+            keyClick(Qt.Key_Escape)
+            const added = widget.item.newTask("New task after completing")
+            verify(widget.item.saveTask(added))
+            verify(widget.item.saveTask(Object.assign({}, widget.item.tasks[1], { title: "Edited after completing" })))
+            mouseClick(control("undoBulkAction"))
+            compare(Tasks.read(config.tasksJson), [added,
+                Object.assign({}, tasks[0], { title: "Edited after completing" }), ...tasks.slice(1)])
+            compare(widget.item.progress.done, 2)
+        }
+
+        function test_clearCompletedUndoExpires() {
+            const done = Object.assign(Tasks.create("only", "Finished task"), { status: "Done" })
+            config.tasksJson = JSON.stringify([done])
+            mouseClick(control("bulkButton"))
+            mouseClick(control("clearCompleted"))
+            compare(control("bulkConfirmationMessage").text,
+                    "Delete 1 completed task across all categories, regardless of the current filter? Any linked calendar schedules will also be deleted.")
+            mouseClick(control("confirmBulkDelete"))
+            compare(control("bulkNotice").text, "1 task deleted")
+            compare(control("emptyTitle").text, "All clear")
+            const undo = control("undoBulkAction")
+            wait(9500)
+            verify(undo.visible)
+            tryCompare(undo, "visible", false, 2000)
+            widget.item.undoBulkAction()
+            compare(config.tasksJson, "[]")
+        }
+
         function test_crudAndReload() {
             const quick = control("quickTitle")
             mouseClick(quick)
@@ -63,7 +223,7 @@ Item {
             keyClick(Qt.Key_Return)
             tryCompare(quick, "activeFocus", true)
             tryCompare(control("taskList"), "count", 2)
-            compare(widget.item.tasks[0].category, "Personal")
+            compare(widget.item.tasks[0].categoryId, "daily")
             compare(widget.item.tasks[0].priority, "Medium")
             compare(widget.item.tasks[0].status, "To Do")
 
@@ -79,8 +239,9 @@ Item {
             tryCompare(category.popup, "opened", true)
             const study = category.popup.contentItem.itemAtIndex(1)
             verify(study !== null)
+            waitForRendering(study)
             mouseClick(study)
-            tryCompare(category, "currentText", "Study")
+            tryCompare(category, "currentText", "University")
             control("editorPriority").currentIndex = 0
             control("editorDue").text = "2026-02-31"
             mouseClick(control("saveTask"))
@@ -93,7 +254,7 @@ Item {
             compare(widget.item.tasks[0].status, "In Progress")
             compare(widget.item.tasks[0].priority, "High")
 
-            mouseClick(control("StudyFilter"))
+            mouseClick(control("UniversityFilter"))
             tryCompare(control("taskList"), "count", 2)
             let row = control("taskList").itemAtIndex(1)
             tryVerify(() => row !== null)
@@ -101,11 +262,11 @@ Item {
             compare(control("editorTitle").text, "Read docs")
             compare(control("editorDescription").text, "Ghi chú tiếng Việt\nDòng thứ hai")
             control("editorTitle").text = "Read Plasma docs"
-            control("editorCategory").currentIndex = 0
+            control("editorCategory").selectedId = "code"
             mouseClick(control("saveTask"))
             tryCompare(control("taskList"), "count", 4)
             compare(widget.item.categoryFilter, "")
-            mouseClick(control("WorkFilter"))
+            mouseClick(control("CodeFilter"))
             tryCompare(control("taskList"), "count", 2)
             row = control("taskList").itemAtIndex(1)
             verify(row !== null)
@@ -125,7 +286,7 @@ Item {
             compare(widget.item.tasks[0].description, "Ghi chú tiếng Việt\nDòng thứ hai")
             compare(widget.item.tasks[0].dueDate, "2028-02-29")
 
-            mouseClick(control("WorkFilter"))
+            mouseClick(control("CodeFilter"))
             tryCompare(control("taskList"), "count", 2)
             row = control("taskList").itemAtIndex(1)
             verify(row !== null)
@@ -171,7 +332,7 @@ Item {
             keyClick(Qt.Key_Return)
             compare(config.tasksJson, "[]")
             config.tasksJson = "{invalid"
-            compare(widget.item.decoded, null)
+            compare(widget.item.ready, false)
             compare(control("quickTitle").enabled, false)
             compare(control("addButton").enabled, false)
             compare(config.tasksJson, "{invalid")
@@ -223,7 +384,7 @@ Item {
                 wait(35)
                 verify(control("taskList").height > 25)
                 verify(control("quickTitle").width > 100)
-                verify(control("PersonalFilter").x + control("PersonalFilter").width <= control("PersonalFilter").parent.width + 1)
+                verify(control("categoryFilters").width < control("categoryFilters").contentWidth || !widget.item.compact)
                 verify(control("taskList").contentHeight > control("taskList").height)
                 mouseClick(control("addButton"))
                 const title = control("editorTitle")
@@ -233,8 +394,8 @@ Item {
                 verify(position.x <= widget.width && position.y <= widget.height)
                 mouseClick(control("cancelEditor"))
             }
-            mouseClick(control("WorkFilter"))
-            compare(control("emptyTitle").text, "No work tasks")
+            mouseClick(control("CodeFilter"))
+            compare(control("emptyTitle").text, "No code tasks")
         }
 
         function test_datesAndSavedData() {

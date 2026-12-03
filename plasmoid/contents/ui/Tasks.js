@@ -1,7 +1,7 @@
 .pragma library
 
 const statuses = ["To Do", "In Progress", "Done"]
-const categories = ["Work", "Study", "Personal"]
+
 const priorities = ["High", "Medium", "Low"]
 const themes = ["light", "dark", "system"]
 const titleLimit = 160
@@ -23,7 +23,7 @@ function validTask(task) {
         && task.title.length <= titleLimit
         && (task.description === undefined
             || (typeof task.description === "string" && task.description.length <= descriptionLimit))
-        && statuses.includes(task.status) && categories.includes(task.category)
+        && statuses.includes(task.status) && typeof task.categoryId === "string" && task.categoryId !== ""
         && priorities.includes(task.priority) && typeof task.dueDate === "string"
         && validDate(task.dueDate)
 }
@@ -45,9 +45,9 @@ function read(json) {
     }
 }
 
-function create(id, title) {
+function create(id, title, categoryId = "daily") {
     return { id: id, title: title.trim(), status: "To Do",
-             category: "Personal", priority: "Medium", dueDate: "" }
+             categoryId: categoryId, priority: "Medium", dueDate: "" }
 }
 
 function upsert(tasks, task) {
@@ -60,8 +60,44 @@ function upsert(tasks, task) {
     return updated
 }
 
+function bulkUpdate(tasks, action) {
+    switch (action) {
+    case "complete":
+        return tasks.map(task => task.status === "Done" ? task
+                         : Object.assign({}, task, { status: "Done" }))
+    case "clear":
+        return tasks.filter(task => task.status !== "Done")
+    case "remove":
+        return []
+    }
+    return tasks
+}
+
+function undoBulkUpdate(tasks, before, action) {
+    const previous = new Map(before.map(task => [task.id, task]))
+    if (action === "complete") {
+        return tasks.map(task => {
+            const original = previous.get(task.id)
+            return original && task.status === "Done" && original.status !== "Done"
+                   ? Object.assign({}, task, { status: original.status }) : task
+        })
+    }
+
+    const current = new Map(tasks.map(task => [task.id, task]))
+    // New tasks are prepended by upsert. Restore removed tasks to their original slots.
+    const restored = tasks.filter(task => !previous.has(task.id))
+    for (const task of before) {
+        const existing = current.get(task.id)
+        if (existing)
+            restored.push(existing)
+        else if (action === "remove" || task.status === "Done")
+            restored.push(task)
+    }
+    return restored
+}
+
 function visibleTasks(tasks, category) {
-    return tasks.filter(task => category === "" || task.category === category)
+    return tasks.filter(task => category === "" || task.categoryId === category)
                 .sort((a, b) => statuses.indexOf(a.status) - statuses.indexOf(b.status))
 }
 
@@ -85,4 +121,19 @@ function summary(tasks) {
     const done = tasks.filter(task => task.status === "Done").length
     return { done: done, total: tasks.length,
              percent: tasks.length ? Math.round(100 * done / tasks.length) : 0 }
+}
+
+
+function changes(original, task) {
+    const patch = {}
+    for (const field of ["title", "description", "categoryId", "priority", "status", "dueDate"]) {
+        if (task[field] !== original[field] && task[field] !== undefined)
+            patch[field] = task[field]
+    }
+    return patch
+}
+
+
+function defaultCategory(categories) {
+    return categories.find(category => category.id === "daily")?.id ?? categories[0]?.id ?? ""
 }

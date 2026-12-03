@@ -6,9 +6,14 @@ Item {
     id: row
     required property Theme tokens
     required property var task
+    property var category: null
     property bool showSeparator: false
     property bool compact: false
     readonly property bool done: task.status === "Done"
+    property bool scheduleAvailable: false
+    property int scheduleCount: 0
+    property string scheduleInfo: ""
+    signal scheduleRequested()
     signal editRequested()
     signal deleteRequested()
     signal statusRequested(string status)
@@ -71,11 +76,30 @@ Item {
                     elide: Text.ElideRight
                     maximumLineCount: row.compact ? 1 : 2
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Rectangle {
+                        Layout.preferredWidth: 5
+                        Layout.preferredHeight: 5
+                        radius: 3
+                        color: row.category?.color ?? row.tokens.muted
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        color: row.tokens.secondary
+                        font.pixelSize: row.tokens.captionSize
+                        text: (row.category?.name ?? "") + (row.task.dueDate ? " · " + row.task.dueDate : "")
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                    }
+                }
                 Text {
+                    visible: row.scheduleInfo !== ""
                     Layout.fillWidth: true
                     color: row.tokens.secondary
                     font.pixelSize: row.tokens.captionSize
-                    text: row.task.category + (row.task.dueDate ? " · " + row.task.dueDate : "")
+                    text: row.scheduleInfo
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                 }
@@ -132,6 +156,14 @@ Item {
                     tokens: row.tokens
                     text: row.done ? "Reopen task" : "Mark done"
                     onTriggered: row.statusRequested(row.done ? "To Do" : "Done")
+                }
+                UiMenuItem {
+                    objectName: "scheduleFromMenu"
+                    visible: row.scheduleAvailable
+                    height: visible ? implicitHeight : 0
+                    tokens: row.tokens
+                    text: row.scheduleCount ? "Manage schedules…" : "Schedule…"
+                    onTriggered: row.scheduleRequested()
                 }
                 UiMenuItem {
                     objectName: "deleteFromMenu"

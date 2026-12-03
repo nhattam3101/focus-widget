@@ -1,0 +1,3 @@
+module FocusPlanner
+plugin focusplannerplugin
+typeinfo plugins.qmltypes

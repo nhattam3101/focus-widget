@@ -1,0 +1,838 @@
+#include "repository.h"
+
+#include <KConfig>
+#include <KConfigGroup>
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLockFile>
+#include <QSaveFile>
+#include <QRegularExpression>
+#include <QSet>
+#include <QStandardPaths>
+#include <QUuid>
+
+#include <algorithm>
+
+namespace {
+const QStringList taskFields{"title", "description", "categoryId", "priority", "status", "dueDate"};
+const QStringList scheduleFields{"taskId", "startDateTime", "endDateTime", "isAllDay"};
+
+QString timestamp()
+{
+    return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+}
+
+QString idOf(const QJsonValue &record)
+{
+    return record.toObject().value("id").toString();
+}
+
+int indexOf(const QJsonArray &records, const QString &id)
+{
+    for (int i = 0; i < records.size(); ++i) {
+        if (idOf(records[i]) == id)
+            return i;
+    }
+    return -1;
+}
+
+QDate date(const QString &text)
+{
+    const auto value = QDate::fromString(text, Qt::ISODate);
+    return value.toString(Qt::ISODate) == text && value.year() > 0 ? value : QDate{};
+}
+
+const QStringList categoryIcons{"sun", "graduation", "code", "dumbbell", "tag", "book", "heart", "briefcase"};
+
+QJsonObject categoryRecord(const QString &id, const QString &name, const QString &color,
+                           const QString &icon, int order, bool isDefault)
+{
+    const auto now = timestamp();
+    return {{"id", id}, {"name", name}, {"color", color}, {"icon", icon}, {"sortOrder", order},
+            {"isDefault", isDefault}, {"createdAt", now}, {"updatedAt", now}};
+}
+
+QJsonArray defaultCategories()
+{
+    return {categoryRecord("daily", "Daily", "#D99A23", "sun", 0, true),
+            categoryRecord("university", "University", "#9564D9", "graduation", 1, true),
+            categoryRecord("code", "Code", "#007AFF", "code", 2, true),
+            categoryRecord("sport", "Sport", "#34A867", "dumbbell", 3, true)};
+}
+
+QJsonArray orderedCategories(QJsonArray categories)
+{
+    for (int index = 0; index < categories.size(); ++index) {
+        auto category = categories[index].toObject();
+        category.insert("sortOrder", index);
+        categories[index] = category;
+    }
+    return categories;
+}
+
+bool validCategory(const QJsonObject &category)
+{
+    static const QRegularExpression hex("^#[0-9A-Fa-f]{6}$");
+    const auto name = category.value("name").toString();
+    return !idOf(category).isEmpty() && !name.trimmed().isEmpty() && name.size() <= 64
+        && hex.match(category.value("color").toString()).hasMatch()
+        && categoryIcons.contains(category.value("icon").toString());
+}
+
+QString legacyCategory(const QString &name, QJsonArray &categories)
+{
+    if (name == "Personal") return "daily";
+    if (name == "Study") return "university";
+    if (name == "Work") return "code";
+    for (const auto &entry : categories) {
+        if (entry.toObject().value("name").toString().compare(name.trimmed(), Qt::CaseInsensitive) == 0)
+            return idOf(entry);
+    }
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    categories.append(categoryRecord(id, name.trimmed(), "#657A95", "tag", categories.size(), false));
+    return id;
+}
+
+bool validTask(const QJsonObject &task)
+{
+    const auto title = task.value("title").toString();
+    const auto description = task.value("description");
+    const auto dueDate = task.value("dueDate");
+    return !idOf(task).isEmpty() && !title.trimmed().isEmpty() && title.size() <= 160
+        && (!task.contains("description") || (description.isString() && description.toString().size() <= 1000))
+        && !task.value("categoryId").toString().isEmpty()
+        && QStringList{"High", "Medium", "Low"}.contains(task.value("priority").toString())
+        && QStringList{"To Do", "In Progress", "Done"}.contains(task.value("status").toString())
+        && dueDate.isString() && (dueDate.toString().isEmpty() || date(dueDate.toString()).isValid());
+}
+
+bool validSchedule(const QJsonObject &schedule)
+{
+    if (idOf(schedule).isEmpty() || !schedule.value("isAllDay").isBool())
+        return false;
+    const auto start = schedule.value("startDateTime").toString();
+    const auto end = schedule.value("endDateTime").toString();
+    if (schedule.value("isAllDay").toBool())
+        return date(start).isValid() && date(end).isValid() && date(start) < date(end);
+    const auto from = QDateTime::fromString(start, Qt::ISODateWithMs);
+    const auto to = QDateTime::fromString(end, Qt::ISODateWithMs);
+    return start.endsWith('Z') && end.endsWith('Z') && from.isValid() && to.isValid() && from < to;
+}
+
+bool validSnapshot(const QJsonObject &snapshot)
+{
+    if (snapshot.value("schemaVersion").toInt() != 2
+        || !snapshot.value("tasks").isArray() || !snapshot.value("schedules").isArray()
+        || !snapshot.value("categories").isArray() || snapshot.value("categories").toArray().isEmpty())
+        return false;
+
+    QSet<QString> categoryIds;
+    QSet<QString> categoryNames;
+    for (const auto &entry : snapshot.value("categories").toArray()) {
+        const auto category = entry.toObject();
+        const auto name = category.value("name").toString().trimmed().toCaseFolded();
+        if (!validCategory(category) || categoryNames.contains(name) || categoryIds.contains(idOf(entry)))
+            return false;
+        categoryIds.insert(idOf(entry));
+        categoryNames.insert(name);
+    }
+    QSet<QString> taskIds;
+    for (const auto &record : snapshot.value("tasks").toArray()) {
+        if (!validTask(record.toObject()) || taskIds.contains(idOf(record))
+            || !categoryIds.contains(record.toObject().value("categoryId").toString()))
+            return false;
+        taskIds.insert(idOf(record));
+    }
+    QSet<QString> scheduleIds;
+    for (const auto &record : snapshot.value("schedules").toArray()) {
+        const auto schedule = record.toObject();
+        if (!validSchedule(schedule) || scheduleIds.contains(idOf(record))
+            || !taskIds.contains(schedule.value("taskId").toString()))
+            return false;
+        scheduleIds.insert(idOf(record));
+    }
+    return true;
+}
+
+QJsonObject readObject(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(file.readAll()).object();
+}
+
+QJsonObject readSnapshot(const QString &path)
+{
+    const auto snapshot = readObject(path);
+    return validSnapshot(snapshot) ? snapshot : QJsonObject{};
+}
+
+QString readLegacy(const QString &path, QJsonArray &tasks)
+{
+    const KConfig config(path, KConfig::SimpleConfig);
+    const auto containments = config.group("Containments");
+    for (const auto &containment : containments.groupList()) {
+        const auto applets = containments.group(containment).group("Applets");
+        for (const auto &applet : applets.groupList()) {
+            const auto instance = applets.group(applet);
+            if (instance.readEntry("plugin", QString{}) != "io.github.nhattam3101.focustasks")
+                continue;
+            const auto general = instance.group("Configuration").group("General");
+            const auto legacy = QJsonDocument::fromJson(general.readEntry("tasksJson", QString("[]")).toUtf8());
+            if (!legacy.isArray())
+                return QObject::tr("Legacy tasks in Plasma applet %1 could not be read.").arg(applet);
+            QSet<QString> instanceIds;
+            for (const auto &record : legacy.array()) {
+                auto task = record.toObject();
+                const auto id = idOf(task);
+                auto candidate = task;
+                candidate.insert("categoryId", task.value("category"));
+                if (!validTask(candidate) || instanceIds.contains(id))
+                    return QObject::tr("Legacy applet %1 contains invalid or duplicate records.").arg(applet);
+                instanceIds.insert(id);
+                const auto index = indexOf(tasks, id);
+                if (index != -1 && tasks[index] != record)
+                    return QObject::tr("Legacy applets disagree about a task ID.");
+                if (index == -1)
+                    tasks.append(task);
+            }
+        }
+    }
+    return {};
+}
+
+bool writePrivate(const QString &path, const QByteArray &data)
+{
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly)
+        && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        && file.write(data) == data.size() && file.commit();
+}
+
+bool writeSnapshot(const QString &path, const QJsonObject &snapshot)
+{
+    return writePrivate(path, QJsonDocument(snapshot).toJson());
+}
+
+void patch(QJsonObject &record, const QVariantMap &changes, const QStringList &fields)
+{
+    for (const auto &field : fields) {
+        if (changes.contains(field))
+            record.insert(field, QJsonValue::fromVariant(changes.value(field)));
+    }
+}
+
+const QStringList seasonalFields{"mode", "theme", "intensity", "greeting", "animations"};
+
+QJsonObject seasonalSettings(const QJsonObject &snapshot)
+{
+    const auto stored = snapshot.value("seasonalPreferences").toObject();
+    QJsonObject settings{{"mode", "automatic"}, {"theme", "default"}, {"intensity", "standard"},
+                         {"greeting", true}, {"animations", false}};
+    patch(settings, stored.toVariantMap(), seasonalFields);
+    return settings;
+}
+
+bool validSeasonalSettings(const QJsonObject &settings)
+{
+    return QStringList{"automatic", "manual"}.contains(settings.value("mode").toString())
+        && QStringList{"default", "christmas", "new-year", "tet"}.contains(settings.value("theme").toString())
+        && QStringList{"minimal", "standard", "festive"}.contains(settings.value("intensity").toString())
+        && settings.value("greeting").isBool() && settings.value("animations").isBool();
+}
+
+QJsonArray existingPlasmaApplets()
+{
+    const auto path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+        + "/plasma-org.kde.plasma.desktop-appletsrc";
+    const KConfig config(path, KConfig::SimpleConfig);
+    const auto containments = config.group("Containments");
+    QJsonArray ids;
+    for (const auto &containment : containments.groupList()) {
+        const auto applets = containments.group(containment).group("Applets");
+        for (const auto &id : applets.groupList()) {
+            const auto plugin = applets.group(id).readEntry("plugin", QString{});
+            if (plugin == "io.github.nhattam3101.focustasks" || plugin == "io.github.nhattam3101.weeklycalendar")
+                ids.append(id);
+        }
+    }
+    return ids;
+}
+
+void changeStatus(QJsonObject &task, const QJsonValue &status)
+{
+    task.insert("status", status);
+    task.insert("statusRevision", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    task.insert("completedAt", status == QJsonValue("Done") ? timestamp() : QString{});
+}
+
+bool insertTask(QJsonObject &snapshot, QJsonArray &tasks, const QVariantMap &fields)
+{
+    const auto id = fields.value("id").toString();
+    if (indexOf(tasks, id) != -1)
+        return false;
+    QJsonObject task{{"id", id}};
+    patch(task, fields, taskFields);
+    if (!validTask(task))
+        return false;
+    task.insert("createdAt", timestamp());
+    task.insert("updatedAt", task.value("createdAt"));
+    const auto order = snapshot.value("nextSortOrder").toDouble(-1);
+    task.insert("sortOrder", order);
+    snapshot.insert("nextSortOrder", order - 1);
+    changeStatus(task, task.value("status"));
+    tasks.prepend(task);
+    return true;
+}
+
+QJsonArray eraseTasks(QJsonArray &tasks, QJsonArray &schedules, const QSet<QString> &ids, QJsonArray &deletedSchedules)
+{
+    QJsonArray removed;
+    for (int i = 0; i < tasks.size();) {
+        if (ids.contains(idOf(tasks[i])))
+            removed.append(tasks.takeAt(i));
+        else
+            ++i;
+    }
+    for (int i = 0; i < schedules.size();) {
+        if (ids.contains(schedules[i].toObject().value("taskId").toString()))
+            deletedSchedules.append(schedules.takeAt(i));
+        else
+            ++i;
+    }
+    return removed;
+}
+}
+
+Repository::Repository(QObject *parent)
+    : QObject(parent)
+    , m_directory(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/focus-planner")
+    , m_file(m_directory + "/planner.json")
+{
+    m_reloadTimer.setSingleShot(true);
+    m_reloadTimer.setInterval(30);
+    connect(&m_reloadTimer, &QTimer::timeout, this, &Repository::reload);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+        m_reloadTimer.start();
+    });
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] {
+        m_reloadTimer.start();
+    });
+    if (!QDir().mkpath(m_directory)) {
+        setError(tr("Cannot create the Focus Planner data directory."));
+        return;
+    }
+    if (!(m_watchAvailable = m_watcher.addPath(m_directory))) {
+        setError(tr("Cannot watch the Focus Planner data directory."));
+        return;
+    }
+    if (initialize())
+        reload();
+}
+
+QVariantList Repository::tasks() const
+{
+    return m_snapshot.value("tasks").toArray().toVariantList();
+}
+
+QVariantList Repository::schedules() const
+{
+    return m_snapshot.value("schedules").toArray().toVariantList();
+}
+
+QVariantList Repository::categories() const
+{
+    return m_snapshot.value("categories").toArray().toVariantList();
+}
+
+QVariantMap Repository::seasonalPreferences() const
+{
+    const auto settings = seasonalSettings(m_snapshot);
+    return (validSeasonalSettings(settings) ? settings : seasonalSettings({})).toVariantMap();
+}
+
+QStringList Repository::legacyLightApplets() const
+{
+    QStringList ids;
+    for (const auto &entry : m_snapshot.value("legacyLightApplets").toArray())
+        ids.append(entry.toString());
+    return ids;
+}
+
+bool Repository::updateSeasonalPreferences(const QVariantMap &changes)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto settings = seasonalSettings(snapshot);
+        if (!validSeasonalSettings(settings))
+            settings = seasonalSettings({});
+        patch(settings, changes, seasonalFields);
+        if (!validSeasonalSettings(settings))
+            return tr("Choose a supported seasonal theme and intensity.");
+        snapshot.insert("seasonalPreferences", settings);
+        return {};
+    });
+}
+
+bool Repository::saveCategory(const QString &id, const QVariantMap &fields, bool editing)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto categories = snapshot.value("categories").toArray();
+        const auto index = indexOf(categories, id);
+        if ((index >= 0) != editing)
+            return tr("This category was deleted or its ID is already in use.");
+        auto category = editing ? categories[index].toObject()
+            : categoryRecord(id, {}, {}, {}, categories.size(), false);
+        patch(category, fields, {"name", "color", "icon"});
+        category.insert("name", category.value("name").toString().trimmed());
+        category.insert("updatedAt", timestamp());
+        if (!validCategory(category))
+            return tr("Enter a name, a hex color such as #007AFF and a category icon.");
+        for (const auto &record : categories) {
+            if (idOf(record) != id && record.toObject().value("name").toString().compare(
+                    category.value("name").toString(), Qt::CaseInsensitive) == 0)
+                return tr("That category name is already in use.");
+        }
+        if (editing)
+            categories[index] = category;
+        else
+            categories.append(category);
+        snapshot.insert("categories", categories);
+        return {};
+    });
+}
+
+bool Repository::moveCategory(const QString &id, int direction)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto categories = snapshot.value("categories").toArray();
+        const auto index = indexOf(categories, id);
+        if (index < 0)
+            return tr("This category was deleted.");
+        const auto destination = index + (direction < 0 ? -1 : 1);
+        if (destination >= 0 && destination < categories.size()) {
+            categories.insert(destination, categories.takeAt(index));
+            snapshot.insert("categories", orderedCategories(categories));
+        }
+        return {};
+    });
+}
+
+bool Repository::deleteCategory(const QString &id, const QString &replacement)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto categories = snapshot.value("categories").toArray();
+        auto tasks = snapshot.value("tasks").toArray();
+        const auto index = indexOf(categories, id);
+        if (index < 0 || categories.size() < 2)
+            return tr("At least one available category is required.");
+        for (int i = 0; i < tasks.size(); ++i) {
+            auto task = tasks[i].toObject();
+            if (task.value("categoryId").toString() != id)
+                continue;
+            if (id == replacement || indexOf(categories, replacement) < 0)
+                return tr("Choose a category for the affected tasks.");
+            task.insert("categoryId", replacement);
+            task.insert("updatedAt", timestamp());
+            tasks[i] = task;
+        }
+        categories.removeAt(index);
+        snapshot.insert("categories", orderedCategories(categories));
+        snapshot.insert("tasks", tasks);
+        return {};
+    });
+}
+
+QString Repository::newId() const
+{
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+void Repository::publish(const QJsonObject &snapshot, bool ready)
+{
+    if (snapshot == m_snapshot && ready == m_ready)
+        return;
+    const bool seasonalChanged = seasonalSettings(m_snapshot) != seasonalSettings(snapshot);
+    const bool modelChanged = m_ready != ready
+        || m_snapshot.value("tasks") != snapshot.value("tasks")
+        || m_snapshot.value("schedules") != snapshot.value("schedules")
+        || m_snapshot.value("categories") != snapshot.value("categories")
+        || m_snapshot.value("legacyLightApplets") != snapshot.value("legacyLightApplets");
+    m_snapshot = snapshot;
+    m_ready = ready;
+    if (modelChanged)
+        emit snapshotChanged();
+    if (seasonalChanged)
+        emit seasonalPreferencesChanged();
+}
+
+void Repository::setError(const QString &message)
+{
+    if (m_error != message) {
+        m_error = message;
+        emit errorChanged();
+    }
+}
+
+bool Repository::initialize()
+{
+    const auto current = readObject(m_file);
+    if (validSnapshot(current) && current.contains("legacyLightApplets"))
+        return true;
+    QLockFile lock(m_file + ".lock");
+    if (!lock.tryLock(150)) {
+        setError(tr("Focus Planner storage is busy or cannot be locked."));
+        return false;
+    }
+
+    const bool exists = QFileInfo::exists(m_file);
+    auto snapshot = readObject(m_file);
+    if (validSnapshot(snapshot)) {
+        if (!snapshot.contains("legacyLightApplets")) {
+            // Persist the startup defaults before writing any appearance preference.
+            snapshot.insert("legacyLightApplets", existingPlasmaApplets());
+            if (!writeSnapshot(m_file, snapshot)) {
+                setError(tr("Could not keep the previous widget appearance defaults."));
+                return false;
+            }
+        }
+        return true;
+    }
+    if (exists && (snapshot.value("schemaVersion").toInt() != 1
+        || !snapshot.value("tasks").isArray() || !snapshot.value("schedules").isArray())) {
+        setError(tr("Shared planner storage is invalid or from a newer version."));
+        return false;
+    }
+    if (!exists && QFileInfo::exists(m_directory + "/planner.previous.json")) {
+        setError(tr("The shared planner file is missing. Restore a backup before continuing."));
+        return false;
+    }
+
+    const auto originalBackup = m_directory + "/legacy-appletsrc.backup";
+    const auto legacyPath = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+        + "/plasma-org.kde.plasma.desktop-appletsrc";
+    auto tasks = snapshot.value("tasks").toArray();
+    auto categories = defaultCategories();
+    if (QFileInfo::exists(legacyPath) && (!exists || QFileInfo::exists(originalBackup))) {
+        QJsonArray alreadyMigrated;
+        if (exists) {
+            const auto error = readLegacy(originalBackup, alreadyMigrated);
+            if (!error.isEmpty()) {
+                setError(error);
+                return false;
+            }
+        }
+        QFile source(legacyPath);
+        if (!source.open(QIODevice::ReadOnly)) {
+            setError(tr("Could not read the legacy Plasma configuration."));
+            return false;
+        }
+        const auto bytes = source.readAll();
+        const auto backupPath = QFileInfo::exists(originalBackup)
+            ? m_directory + "/legacy-appletsrc.pre14.backup" : originalBackup;
+        if (source.error() != QFileDevice::NoError || !writePrivate(backupPath, bytes)) {
+            setError(tr("Could not back up the legacy Plasma configuration."));
+            return false;
+        }
+        QJsonArray late;
+        const auto error = readLegacy(backupPath, late);
+        if (!error.isEmpty() && !exists) {
+            setError(error);
+            return false;
+        }
+        // In an already authoritative store, a damaged legacy source must not block its upgrade.
+        // The exact legacy bytes are retained for recovery.
+        if (error.isEmpty()) {
+            for (const auto &record : late) {
+                const auto id = idOf(record);
+                if (indexOf(tasks, id) != -1 || indexOf(alreadyMigrated, id) != -1)
+                    continue;
+                auto task = record.toObject();
+                task.insert("sortOrder", tasks.isEmpty() ? 0 : tasks.last().toObject().value("sortOrder").toDouble() + 1);
+                task.insert("createdAt", QString{});
+                task.insert("updatedAt", QString{});
+                task.insert("completedAt", QString{});
+                tasks.append(task);
+            }
+        }
+    }
+    for (int index = 0; index < tasks.size(); ++index) {
+        auto task = tasks[index].toObject();
+        task.insert("categoryId", legacyCategory(task.take("category").toString(), categories));
+        tasks[index] = task;
+    }
+
+    const auto before = snapshot;
+    snapshot.insert("schemaVersion", 2);
+    snapshot.insert("legacyLightApplets", exists ? existingPlasmaApplets() : QJsonArray{});
+    snapshot.insert("tasks", tasks);
+    snapshot.insert("schedules", before.value("schedules").toArray());
+    snapshot.insert("categories", categories);
+    if (!validSnapshot(snapshot)) {
+        setError(tr("Cannot upgrade the planner because its data is invalid."));
+        return false;
+    }
+    const auto schema1Backup = m_directory + "/planner.schema1.backup";
+    if ((exists && !QFileInfo::exists(schema1Backup) && !writeSnapshot(schema1Backup, before))
+        || !writeSnapshot(m_file, snapshot)) {
+        setError(tr("Could not write the upgraded planner. The original data is still available."));
+        return false;
+    }
+    return true;
+}
+
+void Repository::reload()
+{
+    if (!m_watcher.directories().contains(m_directory)) {
+        m_watchAvailable = m_watcher.addPath(m_directory);
+        if (!m_watchAvailable) {
+            publish(m_snapshot, false);
+            setError(tr("The shared planner directory is unavailable."));
+            return;
+        }
+    }
+    if (QFileInfo::exists(m_file) && !m_watcher.files().contains(m_file))
+        m_watcher.addPath(m_file);
+    const auto snapshot = readSnapshot(m_file);
+    if (snapshot.isEmpty()) {
+        if (m_seenStore || m_error.isEmpty())
+            setError(tr("Shared planner storage is missing, invalid, or from a newer version."));
+        publish(m_snapshot, false);
+        return;
+    }
+    m_seenStore = true;
+    if (snapshot != m_snapshot || !m_ready)
+        setError({});
+    publish(snapshot, true);
+}
+
+bool Repository::transact(const std::function<QString(QJsonObject &)> &operation)
+{
+    if (!m_ready) {
+        if (m_error.isEmpty())
+            setError(tr("Shared planner storage is unavailable."));
+        return false;
+    }
+    QLockFile lock(m_file + ".lock");
+    if (!lock.tryLock(150)) {
+        setError(tr("Focus Planner storage is busy or cannot be locked. Try again."));
+        return false;
+    }
+    const auto before = readSnapshot(m_file);
+    if (before.isEmpty()) {
+        reload();
+        return false;
+    }
+    auto after = before;
+    const auto error = operation(after);
+    if (!error.isEmpty() || !validSnapshot(after)) {
+        publish(before, true);
+        setError(error.isEmpty() ? tr("The change would make the planner invalid.") : error);
+        return false;
+    }
+    if (after != before
+        && (!writeSnapshot(m_directory + "/planner.previous.json", before) || !writeSnapshot(m_file, after))) {
+        setError(tr("Could not save the planner. The previous data is still available."));
+        return false;
+    }
+    setError({});
+    publish(after, true);
+    return true;
+}
+
+bool Repository::createTask(const QVariantMap &fields)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto tasks = snapshot.value("tasks").toArray();
+        if (!insertTask(snapshot, tasks, fields))
+            return tr("The task is invalid or its ID is already in use.");
+        snapshot.insert("tasks", tasks);
+        return {};
+    });
+}
+
+bool Repository::editTask(const QString &id, const QVariantMap &changes)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto tasks = snapshot.value("tasks").toArray();
+        const auto index = indexOf(tasks, id);
+        if (index == -1)
+            return tr("This task was deleted.");
+        const auto original = tasks[index].toObject();
+        auto task = original;
+        patch(task, changes, taskFields);
+        if (!validTask(task))
+            return tr("Check the task title, description and deadline.");
+        if (task != original) {
+            if (task.value("status") != original.value("status"))
+                changeStatus(task, task.value("status"));
+            task.insert("updatedAt", timestamp());
+            tasks[index] = task;
+            snapshot.insert("tasks", tasks);
+        }
+        return {};
+    });
+}
+
+bool Repository::deleteTask(const QString &id)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto tasks = snapshot.value("tasks").toArray();
+        auto schedules = snapshot.value("schedules").toArray();
+        QJsonArray removed;
+        eraseTasks(tasks, schedules, {id}, removed);
+        snapshot.insert("tasks", tasks);
+        snapshot.insert("schedules", schedules);
+        return {};
+    });
+}
+
+bool Repository::saveSchedule(const QVariantMap &fields, bool editing, const QVariantMap &newTask)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto tasks = snapshot.value("tasks").toArray();
+        if (!newTask.isEmpty() && !insertTask(snapshot, tasks, newTask))
+            return tr("The new task is invalid or its ID is already in use.");
+
+        if (newTask.isEmpty() && fields.contains("categoryId")) {
+            const auto taskId = fields.value("taskId").toString();
+            const auto scheduleIndex = indexOf(snapshot.value("schedules").toArray(), fields.value("id").toString());
+            const auto linkedId = scheduleIndex < 0 ? taskId
+                : snapshot.value("schedules").toArray()[scheduleIndex].toObject().value("taskId").toString();
+            const auto taskIndex = indexOf(tasks, linkedId);
+            if (taskIndex < 0)
+                return tr("The scheduled task was deleted.");
+            auto task = tasks[taskIndex].toObject();
+            patch(task, fields, {"categoryId"});
+            task.insert("updatedAt", timestamp());
+            tasks[taskIndex] = task;
+        }
+
+        auto schedules = snapshot.value("schedules").toArray();
+        const auto id = fields.value("id").toString();
+        const auto index = indexOf(schedules, id);
+        if ((index != -1) != editing)
+            return tr("This schedule was deleted or its ID is already in use.");
+        auto schedule = editing ? schedules[index].toObject() : QJsonObject{{"id", id}, {"createdAt", timestamp()}};
+        patch(schedule, fields, scheduleFields);
+        if (!validSchedule(schedule))
+            return tr("Enter a valid date and an end time after the start.");
+        if (indexOf(tasks, schedule.value("taskId").toString()) == -1)
+            return tr("The scheduled task was deleted.");
+        schedule.insert("updatedAt", timestamp());
+        if (editing)
+            schedules[index] = schedule;
+        else
+            schedules.append(schedule);
+
+        snapshot.insert("tasks", tasks);
+        snapshot.insert("schedules", schedules);
+        return {};
+    });
+}
+
+bool Repository::removeSchedule(const QString &id)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto schedules = snapshot.value("schedules").toArray();
+        const auto index = indexOf(schedules, id);
+        if (index != -1) {
+            schedules.removeAt(index);
+            snapshot.insert("schedules", schedules);
+        }
+        return {};
+    });
+}
+
+QVariantMap Repository::bulk(const QString &action, const QStringList &selected)
+{
+    QJsonArray affected;
+    QJsonArray deletedSchedules;
+    const QSet<QString> ids(selected.begin(), selected.end());
+    if (!transact([&](QJsonObject &snapshot) -> QString {
+        auto tasks = snapshot.value("tasks").toArray();
+        auto schedules = snapshot.value("schedules").toArray();
+        if (action == "complete") {
+            for (int index = 0; index < tasks.size(); ++index) {
+                auto task = tasks[index].toObject();
+                if (!ids.contains(idOf(task)) || task.value("status") == QJsonValue("Done"))
+                    continue;
+                const auto prior = task.value("status");
+                changeStatus(task, "Done");
+                affected.append(QJsonObject{{"id", idOf(task)}, {"status", prior},
+                                             {"revision", task.value("statusRevision")}});
+                task.insert("updatedAt", timestamp());
+                tasks[index] = task;
+            }
+        } else if (action == "clear" || action == "remove") {
+            QSet<QString> eligible;
+            for (const auto &record : tasks) {
+                if (ids.contains(idOf(record))
+                    && (action == "remove" || record.toObject().value("status") == QJsonValue("Done")))
+                    eligible.insert(idOf(record));
+            }
+            affected = eraseTasks(tasks, schedules, eligible, deletedSchedules);
+        } else {
+            return tr("Unknown bulk action.");
+        }
+        snapshot.insert("tasks", tasks);
+        snapshot.insert("schedules", schedules);
+        return {};
+    }))
+        return {};
+    return {{"action", action}, {"count", affected.size()}, {"tasks", affected.toVariantList()},
+            {"schedules", deletedSchedules.toVariantList()}};
+}
+
+bool Repository::undo(const QVariantMap &token)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto tasks = snapshot.value("tasks").toArray();
+        auto schedules = snapshot.value("schedules").toArray();
+        const auto previous = QJsonArray::fromVariantList(token.value("tasks").toList());
+        if (token.value("action") == "complete") {
+            for (const auto &record : previous) {
+                const auto index = indexOf(tasks, idOf(record));
+                if (index == -1)
+                    continue;
+                auto task = tasks[index].toObject();
+                const auto prior = record.toObject();
+                if (task.value("statusRevision") != prior.value("revision"))
+                    continue;
+                changeStatus(task, prior.value("status"));
+                task.insert("updatedAt", timestamp());
+                tasks[index] = task;
+            }
+        } else {
+            QSet<QString> restored;
+            for (const auto &record : previous) {
+                if (indexOf(tasks, idOf(record)) == -1) {
+                    auto task = record.toObject();
+                    const auto categories = snapshot.value("categories").toArray();
+                    if (indexOf(categories, task.value("categoryId").toString()) < 0)
+                        task.insert("categoryId", idOf(categories.first()));
+                    tasks.append(task);
+                    restored.insert(idOf(record));
+                }
+            }
+            for (const auto &record : QJsonArray::fromVariantList(token.value("schedules").toList())) {
+                if (restored.contains(record.toObject().value("taskId").toString())
+                    && indexOf(schedules, idOf(record)) == -1)
+                    schedules.append(record);
+            }
+            auto ordered = tasks.toVariantList();
+            std::stable_sort(ordered.begin(), ordered.end(), [](const QVariant &left, const QVariant &right) {
+                return left.toMap().value("sortOrder").toDouble() < right.toMap().value("sortOrder").toDouble();
+            });
+            tasks = QJsonArray::fromVariantList(ordered);
+        }
+        snapshot.insert("tasks", tasks);
+        snapshot.insert("schedules", schedules);
+        return {};
+    });
+}

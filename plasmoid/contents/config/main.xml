@@ -6,7 +6,7 @@
             <default>[]</default>
         </entry>
         <entry name="themeMode" type="String">
-            <default>light</default>
+            <default></default>
         </entry>
     </group>
 </kcfg>

@@ -17,6 +17,9 @@ tasks.local.json
 tasks-export*.json
 focus-tasks-backup.*
 focus-tasks-rollback.*
+backups/
+*.bak
+*.backup
 
 # Qt build output, caches, and widget packages
 /build/
@@ -28,6 +31,13 @@ focus-tasks-rollback.*
 *.qmlc
 *.jsc
 *.plasmoid
+CMakeFiles/
+CMakeCache.txt
+*.o
+*.obj
+*.so
+*.dll
+*.dylib
 
 # Local reference checkouts and editor files
 /references/
@@ -36,3 +46,9 @@ focus-tasks-rollback.*
 *~
 .DS_Store
 Thumbs.db
+
+# Focus Planner data is private
+planner.json
+planner.json.*
+planner.previous.json
+planner.saved-v*

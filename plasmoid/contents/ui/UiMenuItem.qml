@@ -13,7 +13,8 @@ Controls.MenuItem {
         text: option.text
         textFormat: Text.PlainText
         font.pixelSize: 13
-        color: option.destructive ? option.tokens.danger : option.tokens.ink
+        color: !option.enabled ? option.tokens.muted
+               : option.destructive ? option.tokens.danger : option.tokens.ink
         verticalAlignment: Text.AlignVCenter
         rightPadding: option.checkable ? 20 : 0
         elide: Text.ElideRight

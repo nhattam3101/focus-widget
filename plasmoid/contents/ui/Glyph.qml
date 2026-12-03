@@ -26,6 +26,48 @@ Canvas {
         ctx.beginPath()
 
         switch (name) {
+        case "calendar":
+            ctx.roundedRect(4, 6, 16, 15, 3, 3)
+            ctx.moveTo(4, 11); ctx.lineTo(20, 11)
+            ctx.moveTo(8, 4); ctx.lineTo(8, 8)
+            ctx.moveTo(16, 4); ctx.lineTo(16, 8)
+            break
+        case "previous":
+            ctx.moveTo(14, 6); ctx.lineTo(8, 12); ctx.lineTo(14, 18)
+            break
+        case "next":
+            ctx.moveTo(10, 6); ctx.lineTo(16, 12); ctx.lineTo(10, 18)
+            break
+        case "graduation":
+            ctx.moveTo(2, 9); ctx.lineTo(12, 4); ctx.lineTo(22, 9); ctx.lineTo(12, 14); ctx.closePath()
+            ctx.moveTo(6, 11); ctx.lineTo(6, 16); ctx.quadraticCurveTo(12, 21, 18, 16); ctx.lineTo(18, 11)
+            ctx.moveTo(21, 10); ctx.lineTo(21, 16)
+            break
+        case "code":
+            ctx.moveTo(8, 7); ctx.lineTo(3, 12); ctx.lineTo(8, 17)
+            ctx.moveTo(16, 7); ctx.lineTo(21, 12); ctx.lineTo(16, 17)
+            ctx.moveTo(14, 5); ctx.lineTo(10, 19)
+            break
+        case "dumbbell":
+            ctx.moveTo(8, 12); ctx.lineTo(16, 12)
+            ctx.rect(4, 6, 4, 12); ctx.rect(16, 6, 4, 12)
+            ctx.moveTo(2, 9); ctx.lineTo(2, 15); ctx.moveTo(22, 9); ctx.lineTo(22, 15)
+            break
+        case "tag":
+            ctx.moveTo(3, 5); ctx.lineTo(11, 5); ctx.lineTo(21, 15); ctx.lineTo(15, 21)
+            ctx.lineTo(3, 10); ctx.closePath(); ctx.moveTo(7, 7); ctx.lineTo(8, 8)
+            break
+        case "book":
+            ctx.rect(4, 4, 16, 16); ctx.moveTo(12, 4); ctx.lineTo(12, 20)
+            break
+        case "heart":
+            ctx.moveTo(12, 20); ctx.bezierCurveTo(-8, 8, 8, 0, 12, 8)
+            ctx.bezierCurveTo(16, 0, 32, 8, 12, 20)
+            break
+        case "briefcase":
+            ctx.rect(3, 7, 18, 13); ctx.rect(9, 4, 6, 3)
+            ctx.moveTo(3, 13); ctx.lineTo(21, 13)
+            break
         case "plus":
             ctx.moveTo(12, 5); ctx.lineTo(12, 19)
             ctx.moveTo(5, 12); ctx.lineTo(19, 12)

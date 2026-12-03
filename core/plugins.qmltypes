@@ -1,0 +1,93 @@
+import QtQuick.tooling 1.2
+
+Module {
+    Component {
+        name: "LocalDay"
+        prototype: "QObject"
+        exports: ["FocusPlanner/LocalDay 1.0"]
+        exportMetaObjectRevisions: [256]
+        Property { name: "day"; type: "string"; isReadonly: true }
+        Signal { name: "dayChanged" }
+        Method { name: "refresh" }
+    }
+    Component {
+        name: "Repository"
+        prototype: "QObject"
+        exports: ["FocusPlanner/Repository 1.0"]
+        exportMetaObjectRevisions: [256]
+        Property { name: "legacyLightApplets"; type: "QStringList"; isReadonly: true }
+        Property { name: "seasonalPreferences"; type: "QVariantMap"; isReadonly: true }
+        Property { name: "categories"; type: "QVariantList"; isReadonly: true }
+        Property { name: "tasks"; type: "QVariantList"; isReadonly: true }
+        Property { name: "schedules"; type: "QVariantList"; isReadonly: true }
+        Property { name: "ready"; type: "bool"; isReadonly: true }
+        Property { name: "error"; type: "string"; isReadonly: true }
+        Signal { name: "snapshotChanged" }
+        Signal { name: "seasonalPreferencesChanged" }
+        Method {
+            name: "updateSeasonalPreferences"
+            type: "bool"
+            Parameter { name: "changes"; type: "QVariantMap" }
+        }
+        Signal { name: "errorChanged" }
+        Method {
+            name: "saveCategory"
+            type: "bool"
+            Parameter { name: "id"; type: "string" }
+            Parameter { name: "fields"; type: "QVariantMap" }
+            Parameter { name: "editing"; type: "bool" }
+        }
+        Method {
+            name: "moveCategory"
+            type: "bool"
+            Parameter { name: "id"; type: "string" }
+            Parameter { name: "direction"; type: "int" }
+        }
+        Method {
+            name: "deleteCategory"
+            type: "bool"
+            Parameter { name: "id"; type: "string" }
+            Parameter { name: "replacement"; type: "string" }
+        }
+        Method { name: "newId"; type: "string" }
+        Method {
+            name: "createTask"
+            type: "bool"
+            Parameter { name: "fields"; type: "QVariantMap" }
+        }
+        Method {
+            name: "editTask"
+            type: "bool"
+            Parameter { name: "id"; type: "string" }
+            Parameter { name: "changes"; type: "QVariantMap" }
+        }
+        Method {
+            name: "deleteTask"
+            type: "bool"
+            Parameter { name: "id"; type: "string" }
+        }
+        Method {
+            name: "saveSchedule"
+            type: "bool"
+            Parameter { name: "fields"; type: "QVariantMap" }
+            Parameter { name: "editing"; type: "bool" }
+            Parameter { name: "newTask"; type: "QVariantMap" }
+        }
+        Method {
+            name: "removeSchedule"
+            type: "bool"
+            Parameter { name: "id"; type: "string" }
+        }
+        Method {
+            name: "bulk"
+            type: "QVariantMap"
+            Parameter { name: "action"; type: "string" }
+            Parameter { name: "selected"; type: "QStringList" }
+        }
+        Method {
+            name: "undo"
+            type: "bool"
+            Parameter { name: "token"; type: "QVariantMap" }
+        }
+    }
+}

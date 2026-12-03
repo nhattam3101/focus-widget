@@ -4,9 +4,9 @@
         "Id": "io.github.nhattam3101.focustasks",
         "Name": "Focus Tasks",
         "Description": "A local task list for your KDE Plasma desktop",
-        "Icon": "knotes",
+        "Icon": "/images/sticky-note.png",
         "Category": "Utilities",
-        "Version": "1.1.0"
+        "Version": "1.5.1"
     },
     "X-Plasma-API-Minimum-Version": "6.0"
 }

@@ -9,6 +9,7 @@ Controls.ItemDelegate {
     required property int taskCount
     required property bool collapsed
     property bool compact: false
+    signal clearRequested()
 
     objectName: "group" + status
     Accessible.name: status + ", " + taskCount + (collapsed ? ", collapsed" : ", expanded")
@@ -43,6 +44,16 @@ Controls.ItemDelegate {
             font.pixelSize: heading.tokens.captionSize
         }
         Item { Layout.fillWidth: true }
+        UiButton {
+            objectName: visible ? "clearDoneGroup" : ""
+            visible: heading.status === "Done"
+            tokens: heading.tokens
+            text: "Clear"
+            Accessible.name: "Clear completed tasks across all categories"
+            controlHeight: 23
+            variant: "ghost"
+            onClicked: heading.clearRequested()
+        }
         Glyph {
             Layout.rightMargin: heading.tokens.xs
             name: "chevron"
