@@ -637,8 +637,6 @@ Controls.Dialog {
         }
     }
 
-    }
-
     footer: RowLayout {
         spacing: 5
         implicitHeight: 46
