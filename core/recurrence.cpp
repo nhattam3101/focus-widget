@@ -2,13 +2,15 @@
 
 #include <QDateTime>
 #include <QSet>
+#include <QTimeZone>
+
+#include <algorithm>
 
 namespace Recurrence {
 namespace {
 
 const QStringList freqs{"daily", "weekdays", "weekly", "monthly", "custom"};
 const QStringList endTypes{"never", "until", "count"};
-constexpr qint64 maxScanDays = 366 * 100;
 
 QDate parseDay(const QString &text)
 {
@@ -61,7 +63,7 @@ QJsonObject build(const QJsonObject &series, const QDate &day)
     }
     const auto baseStart = parseInstant(startText).toLocalTime();
     const auto duration = parseInstant(startText).msecsTo(parseInstant(endText));
-    const QDateTime start(day, baseStart.time(), Qt::LocalTime);
+    const QDateTime start(day, baseStart.time(), QTimeZone::LocalTime);
     return {{"startDateTime", start.toUTC().toString(Qt::ISODateWithMs)},
             {"endDateTime", start.addMSecs(duration).toUTC().toString(Qt::ISODateWithMs)}};
 }
@@ -152,11 +154,26 @@ int countBefore(const QJsonObject &schedule, const QDate &day)
     const auto rule = schedule.value("recurrence").toObject();
     const auto start = startDate(schedule);
     int count = 0;
-    for (auto d = start; d < day && start.daysTo(d) < maxScanDays; d = d.addDays(1)) {
+    const int limit = rule.value("count").toInt();
+    for (auto d = start; d.isValid() && d < day; d = d.addDays(1)) {
         if (matches(rule, start, d))
             ++count;
+        if (limit > 0 && count >= limit)
+            break;
     }
     return count;
+}
+
+bool hasOccurrence(const QJsonObject &schedule, const QDate &day)
+{
+    const auto start = startDate(schedule);
+    const auto rule = schedule.value("recurrence").toObject();
+    if (rule.isEmpty() || !day.isValid() || !start.isValid() || !matches(rule, start, day))
+        return false;
+    const auto until = lastDay(rule);
+    const auto override = schedule.value("exceptions").toObject().value(day.toString(Qt::ISODate)).toObject();
+    return (!until.isValid() || day <= until) && !override.value("skipped").toBool()
+        && (rule.value("endType").toString() != "count" || countBefore(schedule, day) < rule.value("count").toInt());
 }
 
 QJsonArray occurrences(const QJsonObject &schedule, const QDate &from, const QDate &to)
@@ -166,7 +183,7 @@ QJsonArray occurrences(const QJsonObject &schedule, const QDate &from, const QDa
         return result;
     const auto rule = schedule.value("recurrence").toObject();
     const auto start = startDate(schedule);
-    if (!start.isValid() || start > to)
+    if (!start.isValid())
         return result;
     const auto until = lastDay(rule);
     const bool counted = rule.value("endType").toString() == "count";
@@ -177,29 +194,28 @@ QJsonArray occurrences(const QJsonObject &schedule, const QDate &from, const QDa
         done.insert(entry.toString());
     const auto span = build(schedule, start);
     const qint64 spanDays = schedule.value("isAllDay").toBool()
-        ? parseDay(span.value("startDateTime").toString()).daysTo(parseDay(span.value("endDateTime").toString()))
+        ? parseDay(span.value("startDateTime").toString()).daysTo(parseDay(span.value("endDateTime").toString()).addDays(-1))
         : parseInstant(span.value("startDateTime").toString()).toLocalTime().date().daysTo(
               parseInstant(span.value("endDateTime").toString()).addMSecs(-1).toLocalTime().date());
 
-    int seen = 0;
-    for (auto day = start; day <= to && start.daysTo(day) < maxScanDays; day = day.addDays(1)) {
-        if (until.isValid() && day > until)
-            break;
-        if (!matches(rule, start, day))
-            continue;
-        if (counted && ++seen > limit)
-            break;
-        if (day.addDays(spanDays) < from)
-            continue;
+    const bool allDay = schedule.value("isAllDay").toBool();
+    QList<QJsonObject> visible;
+    const auto append = [&](const QDate &day, const QJsonObject &exception) {
         const auto key = day.toString(Qt::ISODate);
-        const auto exception = exceptions.value(key).toObject();
         if (exception.value("skipped").toBool())
-            continue;
+            return;
         auto occurrence = build(schedule, day);
         if (exception.contains("startDateTime"))
             occurrence.insert("startDateTime", exception.value("startDateTime"));
         if (exception.contains("endDateTime"))
             occurrence.insert("endDateTime", exception.value("endDateTime"));
+        const auto startText = occurrence.value("startDateTime").toString();
+        const auto endText = occurrence.value("endDateTime").toString();
+        const auto first = allDay ? parseDay(startText) : parseInstant(startText).toLocalTime().date();
+        const auto last = allDay ? parseDay(endText).addDays(-1)
+                                 : parseInstant(endText).addMSecs(-1).toLocalTime().date();
+        if (!first.isValid() || !last.isValid() || first > to || last < from)
+            return;
         occurrence.insert("id", occurrenceId(schedule.value("id").toString(), day));
         occurrence.insert("seriesId", schedule.value("id"));
         occurrence.insert("occurrenceDate", key);
@@ -207,10 +223,47 @@ QJsonArray occurrences(const QJsonObject &schedule, const QDate &from, const QDa
         occurrence.insert("isAllDay", schedule.value("isAllDay"));
         occurrence.insert("recurring", true);
         occurrence.insert("recurrence", schedule.value("recurrence"));
+        for (const auto &field : {"poster", "posterHighlight"}) {
+            if (schedule.contains(field))
+                occurrence.insert(field, schedule.value(field));
+        }
+        if (exception.contains("poster")) {
+            occurrence.insert("poster", exception.value("poster"));
+            occurrence.insert("occurrencePoster", exception.value("poster"));
+        }
+        if (exception.contains("posterHighlight")) {
+            occurrence.insert("posterHighlight", exception.value("posterHighlight"));
+            occurrence.insert("occurrencePosterHighlight", exception.value("posterHighlight"));
+        }
         occurrence.insert("modified", !exception.isEmpty());
         occurrence.insert("done", done.contains(key));
-        result.append(occurrence);
+        visible.append(occurrence);
+    };
+    // Timed blocks may touch one extra local day at a daylight saving transition.
+    const auto earliest = qMax(start, from.addDays(-qMax<qint64>(0, spanDays) - !allDay));
+    int seen = counted ? countBefore(schedule, earliest) : 0;
+    for (auto day = earliest; day.isValid() && day <= to; day = day.addDays(1)) {
+        if (until.isValid() && day > until)
+            break;
+        if (!matches(rule, start, day))
+            continue;
+        if (counted && ++seen > limit)
+            break;
+        if (!exceptions.contains(day.toString(Qt::ISODate)))
+            append(day, {});
     }
+    // Evaluate overrides on their effective dates, even when the original date is outside the view.
+    for (auto it = exceptions.begin(); it != exceptions.end(); ++it) {
+        const auto day = parseDay(it.key());
+        if (day.isValid() && (!until.isValid() || day <= until) && matches(rule, start, day)
+            && (!counted || countBefore(schedule, day) < limit))
+            append(day, it.value().toObject());
+    }
+    std::sort(visible.begin(), visible.end(), [](const QJsonObject &left, const QJsonObject &right) {
+        return left.value("startDateTime").toString() < right.value("startDateTime").toString();
+    });
+    for (const auto &occurrence : visible)
+        result.append(occurrence);
     return result;
 }
 

@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(FocusPlanner VERSION 2.1.0 LANGUAGES CXX)
+project(FocusPlanner VERSION 2.4.0
+        DESCRIPTION "Focus Planner" LANGUAGES CXX)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_CXX_STANDARD 17)

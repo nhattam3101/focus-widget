@@ -32,15 +32,17 @@ QtObject {
     readonly property color surface: colors.surface ?? (dark ? "#303033" : "#ffffff")
     readonly property color secondarySurface: colors.secondarySurface ?? (dark ? "#38383d" : "#ececf1")
     readonly property color hover: colors.hover ?? (dark ? "#414147" : "#e5e5ed")
-    readonly property color ink: dark ? "#f5f5f7" : "#1d1d1f"
-    readonly property color secondary: dark ? "#b2b2bc" : "#626269"
-    readonly property color muted: dark ? "#a1a1aa" : "#6e6e76"
+    readonly property color pressed: colors.pressed ?? hover
+    readonly property color selected: colors.selected ?? secondarySurface
+    readonly property color ink: colors.ink ?? (dark ? "#f5f5f7" : "#1d1d1f")
+    readonly property color secondary: colors.secondary ?? (dark ? "#b2b2bc" : "#626269")
+    readonly property color muted: colors.muted ?? (dark ? "#a1a1aa" : "#6e6e76")
     readonly property color border: colors.border ?? (dark ? "#48484d" : "#dadae0")
     readonly property color baseSeparator: dark ? "#3a3a3f" : "#e6e6ec"
     readonly property color separator: colors.border ? Qt.tint(baseSeparator, Qt.alpha(colors.border, 0.5)) : baseSeparator
     readonly property color accent: colors.accent ?? (dark ? "#4ba5ff" : "#007aff")
     readonly property color accentFill: colors.fill ?? (dark ? "#0e6ed0" : "#0069dc")
-    readonly property color accentInk: colors.ink ?? "#ffffff"
+    readonly property color accentInk: colors.accentInk ?? "#ffffff"
     readonly property color success: dark ? "#72dc8e" : "#197440"
     readonly property color successFill: dark ? "#237b44" : "#248444"
     readonly property color warning: dark ? "#ffc268" : "#895200"

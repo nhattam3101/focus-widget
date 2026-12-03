@@ -11,27 +11,40 @@ Controls.Control {
     property bool wide: false
     property bool compact: false
     property bool animations: false
-    readonly property bool styled: tokens.season !== "default" && intensity !== "minimal"
+    readonly property bool styled: tokens.seasonal.decoration === "banner" && intensity !== "minimal"
+    readonly property bool ribbon: tokens.seasonal.decoration === "ribbon" && intensity !== "minimal"
     readonly property bool festive: intensity === "festive"
     readonly property color titleColor: styled ? "#fff9eb" : tokens.ink
     readonly property color detailColor: styled ? "#eadebf" : tokens.secondary
-    readonly property int bandHeight: compact ? (festive ? 38 : 24)
-        : (festive ? (wide ? 58 : 49) : (wide ? 37 : 33))
+    readonly property int bandHeight: tokens.seasonal.identity ? (compact ? (festive ? 21 : 14) : (festive ? 36 : 27))
+        : compact ? (festive ? 36 : 28)
+        : (festive ? (wide ? 58 : 49) : (wide ? 45 : 39))
 
     leftPadding: styled ? 8 : 0
     rightPadding: styled ? 8 : 0
-    topPadding: styled ? (compact ? 12 : 15) : 0
-    bottomPadding: styled ? bandHeight + 3 : 0
+    topPadding: styled ? (tokens.seasonal.identity ? 4 : compact ? 12 : 15) : 0
+    bottomPadding: styled ? bandHeight + 3 : ribbon ? 10 : 0
     implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
 
     background: Item {
         Image {
             anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 9
+            visible: header.ribbon
+            source: visible ? Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/" + header.tokens.seasonal.trim) : ""
+            sourceSize: Qt.size(108, 14)
+            fillMode: Image.TileHorizontally
+            opacity: header.tokens.dark ? 0.7 : 0.52
+        }
+        Image {
+            anchors.left: parent.left
             anchors.bottom: parent.bottom
             width: 29
             height: 12
-            visible: !header.styled && header.tokens.season !== "default"
-            source: visible ? Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/corner.svg") : ""
+            visible: !header.styled && !!header.tokens.seasonal.corner
+            source: visible ? Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/" + header.tokens.seasonal.corner) : ""
             fillMode: Image.PreserveAspectFit
             opacity: 0.42
         }
@@ -72,11 +85,11 @@ Controls.Control {
                 anchors.leftMargin: 8
                 anchors.rightMargin: 8
                 height: 14
-                source: header.styled ? Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/trim.svg") : ""
+                source: header.styled ? Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/" + header.tokens.seasonal.trim) : ""
                 sourceSize.width: 108
                 sourceSize.height: 14
                 fillMode: Image.TileHorizontally
-                opacity: header.festive ? 1 : 0.84
+                opacity: 1
             }
 
             Image {
@@ -85,8 +98,8 @@ Controls.Control {
                 anchors.leftMargin: 8
                 anchors.rightMargin: 8
                 height: 17
-                visible: header.styled && header.tokens.dark && header.tokens.season === "christmas"
-                source: visible ? Qt.resolvedUrl("../images/seasons/christmas/glow.svg") : ""
+                visible: header.styled && header.tokens.dark && !!header.tokens.seasonal.glow
+                source: visible ? Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/" + header.tokens.seasonal.glow) : ""
                 sourceSize.width: 108
                 sourceSize.height: 17
                 fillMode: Image.TileHorizontally
@@ -94,7 +107,7 @@ Controls.Control {
             }
 
             Repeater {
-                model: header.styled ? 2 : 0
+                model: header.styled && header.tokens.seasonal.corner ? 2 : 0
                 delegate: Image {
                     required property int index
                     x: index === 0 ? 0 : parent.width - width
@@ -103,7 +116,7 @@ Controls.Control {
                     height: header.festive ? 28 : 21
                     mirror: index === 1
                     fillMode: Image.PreserveAspectFit
-                    source: Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/corner.svg")
+                    source: Qt.resolvedUrl("../images/seasons/" + header.tokens.season + "/" + header.tokens.seasonal.corner)
                     opacity: header.festive ? 0.67 : 0.40
                 }
             }
@@ -116,7 +129,7 @@ Controls.Control {
                 anchors.margins: 5
                 height: header.bandHeight
                 readonly property real artWidth: header.greeting === "" ? width
-                    : Math.min(width * (header.compact ? 0.38 : (header.wide ? 0.59 : 0.47)), header.wide ? 480 : 160)
+                    : Math.min(width * 0.60, height * (header.wide ? header.tokens.seasonal.wideRatio ?? 4.65 : 2.60))
 
                 Rectangle {
                     visible: header.festive
@@ -130,14 +143,16 @@ Controls.Control {
                 }
 
                 SeasonalDecoration {
+                    objectName: "seasonalHeaderArtwork"
                     tokens: header.tokens
-                    artwork: !header.styled ? "" : (header.wide ? header.tokens.seasonal.art : "compact.svg")
-                    animate: header.festive && header.animations
+                    artwork: !header.styled ? "" : (header.wide || header.tokens.seasonal.identity ? header.tokens.seasonal.art : "compact.svg")
+                    animate: header.festive && header.animations && !header.compact
                     anchors.right: parent.right
                     anchors.rightMargin: header.greeting === "" ? 0 : 3
                     anchors.verticalCenter: parent.verticalCenter
                     width: banner.artWidth
                     height: parent.height
+                    horizontalAlignment: header.greeting === "" ? Image.AlignHCenter : Image.AlignRight
                 }
 
                 Text {

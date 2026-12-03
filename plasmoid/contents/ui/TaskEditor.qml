@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as Controls
 import "Tasks.js" as Tasks
+import "Posters.js" as Posters
 
 ColumnLayout {
     id: editor
@@ -15,6 +16,8 @@ ColumnLayout {
     property bool hasSchedules: false
     property bool confirmingDelete: confirmOnOpen
     property string errorText: ""
+    readonly property var posterStore: typeof widgetController === "undefined" ? null : widgetController
+    property var posterChanges: ({})
 
     signal saved(var task)
     signal removed(string taskId)
@@ -64,7 +67,7 @@ ColumnLayout {
                           categoryId: category.selectedId, priority: priority.currentText, dueDate: dueDate }
         if (description.text !== "" || task.description !== undefined)
             changes.description = description.text.trim()
-        saved(Object.assign({}, task, changes))
+        saved(Object.assign({}, task, changes, posterChanges))
     }
 
     Component.onCompleted: Qt.callLater(function () {
@@ -240,6 +243,16 @@ ColumnLayout {
                 maximumLength: Tasks.titleLimit
                 placeholderText: "Task name"
                 onAccepted: editor.submit()
+            }
+
+            PosterEditor {
+                Layout.fillWidth: true
+                tokens: editor.tokens
+                store: editor.posterStore
+                poster: editor.posterChanges.poster ?? Posters.taskPoster(store, editor.task)
+                highlighted: editor.posterChanges.posterHighlight ?? editor.task?.posterHighlight ?? false
+                onChanged: value => editor.posterChanges = Object.assign({}, editor.posterChanges, {poster: value})
+                onHighlightChanged: value => editor.posterChanges = Object.assign({}, editor.posterChanges, {posterHighlight: value})
             }
 
             Caption { text: "Description" }

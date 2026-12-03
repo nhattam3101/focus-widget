@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import "Posters.js" as Posters
 import QtQuick.Controls.Basic as Controls
 
 Item {
@@ -123,6 +124,17 @@ Item {
                 font.pixelSize: row.tokens.captionSize
                 font.weight: Font.Medium
             }
+        }
+
+        Image {
+            Layout.preferredWidth: visible ? 32 : 0
+            Layout.preferredHeight: visible ? 32 : 0
+            visible: status === Image.Ready
+            source: Posters.source(typeof widgetController === "undefined" ? null : widgetController, null, row.task)
+            sourceSize.width: 64
+            sourceSize.height: 64
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
         }
 
         UiButton {

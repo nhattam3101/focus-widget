@@ -26,6 +26,44 @@ Canvas {
         ctx.beginPath()
 
         switch (name) {
+        case "more":
+            ctx.moveTo(12, 5); ctx.lineTo(12, 6)
+            ctx.moveTo(12, 11); ctx.lineTo(12, 12)
+            ctx.moveTo(12, 17); ctx.lineTo(12, 18)
+            break
+        case "plus":
+            ctx.moveTo(12, 5); ctx.lineTo(12, 19)
+            ctx.moveTo(5, 12); ctx.lineTo(19, 12)
+            break
+        case "pin":
+            ctx.moveTo(7, 3); ctx.lineTo(19, 9); ctx.lineTo(16, 11); ctx.lineTo(13, 16)
+            ctx.lineTo(6, 12); ctx.lineTo(10, 8); ctx.closePath()
+            ctx.moveTo(9, 14); ctx.lineTo(4, 22)
+            break
+        case "close":
+            ctx.moveTo(6, 6); ctx.lineTo(18, 18)
+            ctx.moveTo(18, 6); ctx.lineTo(6, 18)
+            break
+        case "resize":
+            ctx.moveTo(9, 19); ctx.lineTo(19, 9)
+            ctx.moveTo(14, 19); ctx.lineTo(19, 14)
+            break
+        case "pencil":
+            ctx.moveTo(4, 16); ctx.lineTo(16, 4); ctx.lineTo(20, 8)
+            ctx.lineTo(8, 20); ctx.lineTo(3, 21); ctx.closePath()
+            break
+        case "settings":
+            ctx.arc(12, 12, 3, 0, Math.PI * 2)
+            ctx.moveTo(12, 3); ctx.lineTo(12, 6); ctx.moveTo(12, 18); ctx.lineTo(12, 21)
+            ctx.moveTo(3, 12); ctx.lineTo(6, 12); ctx.moveTo(18, 12); ctx.lineTo(21, 12)
+            ctx.moveTo(6, 6); ctx.lineTo(8, 8); ctx.moveTo(16, 16); ctx.lineTo(18, 18)
+            ctx.moveTo(6, 18); ctx.lineTo(8, 16); ctx.moveTo(16, 8); ctx.lineTo(18, 6)
+            break
+        case "sparkle":
+            ctx.moveTo(12, 2); ctx.quadraticCurveTo(13, 11, 22, 12)
+            ctx.quadraticCurveTo(13, 13, 12, 22); ctx.quadraticCurveTo(11, 13, 2, 12)
+            ctx.quadraticCurveTo(11, 11, 12, 2)
+            break
         case "calendar":
             ctx.roundedRect(4, 6, 16, 15, 3, 3)
             ctx.moveTo(4, 11); ctx.lineTo(20, 11)

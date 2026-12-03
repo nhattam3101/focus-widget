@@ -9,6 +9,7 @@ Controls.ComboBox {
     id: dropdown
     required property Theme tokens
     property var icons: []
+    property int numericOffset: 0
     readonly property string currentIcon: icons.length > currentIndex && currentIndex >= 0 ? icons[currentIndex] : ""
 
     implicitHeight: 34
@@ -18,6 +19,8 @@ Controls.ComboBox {
     font.pixelSize: 12
 
     function labelOf(entry) {
+        if (typeof entry === "number")
+            return String(entry + numericOffset)
         return typeof entry === "string" ? entry : (entry?.[textRole] ?? "")
     }
 
@@ -34,7 +37,6 @@ Controls.ComboBox {
             visible: dropdown.currentIcon !== ""
             name: dropdown.currentIcon
             tint: dropdown.tokens.accent
-            width: 15; height: 15
             Layout.preferredWidth: 15; Layout.preferredHeight: 15
         }
         Text {
@@ -101,7 +103,9 @@ Controls.ComboBox {
         implicitHeight: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, 260)
         padding: 4
         margins: 8
+        onOpened: options.positionViewAtIndex(Math.max(0, dropdown.currentIndex), ListView.Center)
         contentItem: ListView {
+            id: options
             clip: true
             implicitHeight: contentHeight
             model: dropdown.popup.visible ? dropdown.delegateModel : null

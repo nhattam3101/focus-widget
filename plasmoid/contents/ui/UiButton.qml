@@ -14,10 +14,11 @@ Controls.Button {
     Controls.ToolTip.text: tooltip
     property string glyph: ""
     property string variant: "neutral"
+    property color labelColor: tokens.ink
     property int controlHeight: 30
     readonly property bool filled: enabled && (variant === "primary" || checked)
     readonly property color foreground: !enabled ? tokens.muted : filled && decorativeAccent ? tokens.ink : filled ? tokens.accentInk
-                                        : variant === "danger" ? tokens.danger : tokens.ink
+                                        : variant === "danger" ? tokens.danger : labelColor
 
     hoverEnabled: true
     padding: glyph ? 0 : tokens.sm
@@ -61,7 +62,8 @@ Controls.Button {
         radius: height / 2
         color: button.filled && button.decorativeAccent ? button.tokens.categorySurface(button.decorativeAccent)
              : button.filled ? button.tokens.accentFill
-             : button.hovered || button.down ? button.tokens.hover
+             : button.down ? button.tokens.pressed
+             : button.hovered ? button.tokens.hover
              : button.variant === "ghost" ? "transparent" : button.tokens.secondarySurface
         opacity: button.down ? 0.76 : 1
         border.color: button.visualFocus ? button.tokens.accent

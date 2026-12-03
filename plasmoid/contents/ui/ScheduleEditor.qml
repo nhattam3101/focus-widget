@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as Controls
 import "Tasks.js" as Tasks
+import "Posters.js" as Posters
 import "CalendarDates.js" as Dates
 
 Controls.Dialog {
@@ -14,6 +15,7 @@ Controls.Dialog {
     property var original: null
     property string defaultDay: ""
     property int defaultMinute: 540
+    property int defaultEndMinute: -1
     property string validation: ""
     property bool confirmingRemoval: false
     property string firstDay: ""
@@ -30,6 +32,18 @@ Controls.Dialog {
     property string untilDay: ""
     property int repeatCount: 10
     property int scopeIndex: 0
+    property var posterDrafts: ({})
+    readonly property var posterStore: typeof widgetController === "undefined" ? null : widgetController
+    readonly property var series: repository.schedules.find(entry => entry.id === seriesId)
+    readonly property bool occurrenceScope: recurringOriginal && scopeIndex === 0
+    readonly property var posterDraft: posterDrafts[scopeIndex] ?? ({})
+    readonly property string inheritedPoster: (occurrenceScope ? series?.poster : "") || Posters.taskPoster(posterStore, chosenTask)
+
+    function changePoster(fields) {
+        const updated = Object.assign({}, posterDrafts)
+        updated[scopeIndex] = Object.assign({}, posterDraft, fields)
+        posterDrafts = updated
+    }
     readonly property var freqIds: ["none", "daily", "weekly", "weekdays", "monthly", "custom"]
     readonly property var scopeIds: ["this", "following", "all"]
     readonly property bool repeating: repeatFreq !== "none" && (!recurringOriginal || scopeIndex !== 0)
@@ -60,6 +74,7 @@ Controls.Dialog {
         return text
     }
     readonly property bool recurringOriginal: !!original?.recurrence
+    readonly property bool editingOccurrence: !!original?.occurrenceDate && recurringOriginal
     readonly property string seriesId: original?.seriesId ?? original?.id ?? ""
     readonly property string occurrenceDay: original?.occurrenceDate
         ?? (original ? (original.isAllDay ? original.startDateTime : Dates.dayKey(new Date(original.startDateTime))) : "")
@@ -86,10 +101,11 @@ Controls.Dialog {
     width: Math.min(438, parent ? parent.width - 14 : 438)
     height: Math.min(implicitHeight, parent ? parent.height - 12 : implicitHeight)
 
-    function begin(taskId, schedule, day, minute) {
+    function begin(taskId, schedule, day, minute, end) {
         lockedTaskId = taskId
         defaultDay = day
         defaultMinute = minute
+        defaultEndMinute = end ?? -1
         schedulePicker.currentIndex = schedule ? taskSchedules.findIndex(item => item.id === schedule.id) + 1 : 0
         load(schedule)
         open()
@@ -97,10 +113,12 @@ Controls.Dialog {
 
     function load(schedule) {
         original = schedule ?? null
+        posterDrafts = ({})
         validation = ""
         confirmingRemoval = false
         selectedTaskId = original?.taskId ?? lockedTaskId
         newTitle.clear()
+        newPriority.currentIndex = 1
         categoryChanged = false
         customDuration = false
         category.selectedId = Qt.binding(() => editor.chosenTask?.categoryId ?? Tasks.defaultCategory(editor.repository.categories))
@@ -112,9 +130,9 @@ Controls.Dialog {
         repeatEnd = rule?.endType ?? "never"
         untilDay = rule?.until ?? ""
         repeatCount = rule?.count ?? 10
-        scopeIndex = 0
+        scopeIndex = editingOccurrence ? 0 : 2
         const start = original && !datesOnly ? new Date(original.startDateTime) : Dates.timeOn(defaultDay, defaultMinute)
-        const end = original && !datesOnly ? new Date(original.endDateTime) : Dates.timeOn(defaultDay, defaultMinute + 60)
+        const end = original && !datesOnly ? new Date(original.endDateTime) : Dates.timeOn(defaultDay, defaultEndMinute >= 0 ? defaultEndMinute : Math.min(1440, defaultMinute + 60))
         firstDay = datesOnly ? original.startDateTime : start ? Dates.dayKey(start) : defaultDay
         lastDay = datesOnly ? Dates.addDays(original.endDateTime, -1) : end ? Dates.dayKey(end) : defaultDay
         startMinute = start ? Dates.minuteOf(start) : defaultMinute
@@ -191,24 +209,32 @@ Controls.Dialog {
             return
         }
         const taskId = original?.taskId || lockedTaskId || selectedTaskId
-        const task = taskId ? {} : Tasks.create(repository.newId(), newTitle.text, category.selectedId)
+        const task = taskId ? {} : Object.assign(Tasks.create(repository.newId(), newTitle.text, category.selectedId),
+                                                 {priority: newPriority.currentText})
         if (!taskId && !Tasks.validTask(task)) {
             validation = "Enter a task title and choose a category."
             return
         }
         const rule = buildRule()
-        if (rule?.until && rule.until < firstDay) {
+        if (rule?.until && rule.until < firstDay && (!recurringOriginal || scopeIndex !== 0)) {
             validation = "The repeat end date must not be before the first event."
             return
         }
         if (recurringOriginal) {
             const change = { startDateTime: previewRange.start, endDateTime: previewRange.end, isAllDay: datesOnly }
+            for (const key of ["startDateTime", "endDateTime", "isAllDay"]) {
+                if (change[key] === original[key])
+                    delete change[key]
+            }
             const scope = scopeIds[scopeIndex]
-            if (scope !== "this")
+            const previousRule = original.recurrence
+            if (scope !== "this" && (!rule || Object.keys(rule).length !== Object.keys(previousRule).length
+                    || Object.keys(rule).some(key => String(rule[key]) !== String(previousRule[key])))) {
                 change.recurrence = rule
+            }
             if (categoryChanged)
                 change.categoryId = category.selectedId
-            if (repository.editOccurrence(seriesId, occurrenceDay, scope, change))
+            if (repository.editOccurrence(seriesId, occurrenceDay, scope, Object.assign(change, posterDraft)))
                 close()
             else
                 validation = repository.error
@@ -226,7 +252,7 @@ Controls.Dialog {
             fields.recurrence = rule
         if (taskId && categoryChanged)
             fields.categoryId = category.selectedId
-        if (repository.saveSchedule(fields, original !== null, task))
+        if (repository.saveSchedule(Object.assign(fields, posterDraft), original !== null, task))
             close()
         else
             validation = repository.error
@@ -242,7 +268,7 @@ Controls.Dialog {
     palette.placeholderText: tokens.muted
 
     background: Rectangle {
-        radius: 20
+        radius: editor.tokens.cardRadius
         color: editor.tokens.surface
         border.color: editor.tokens.border
     }
@@ -270,6 +296,7 @@ Controls.Dialog {
     }
 
     contentItem: Controls.ScrollView {
+        objectName: "scheduleForm"
         clip: true
         contentWidth: availableWidth
         contentHeight: form.implicitHeight
@@ -315,6 +342,14 @@ Controls.Dialog {
                         editor.categoryChanged = false
                         category.selectedId = Qt.binding(() => editor.chosenTask?.categoryId ?? Tasks.defaultCategory(editor.repository.categories))
                     }
+                }
+                Picker {
+                    id: newPriority
+                    visible: taskPicker.visible && !editor.selectedTaskId
+                    Layout.fillWidth: true
+                    Accessible.name: "Priority"
+                    model: Tasks.priorities
+                    currentIndex: 1
                 }
                 Field {
                     id: newTitle
@@ -367,6 +402,7 @@ Controls.Dialog {
                     objectName: "scheduleAllDay"
                     text: "All day"
                     checked: editor.datesOnly
+                    enabled: !editor.editingOccurrence || editor.scopeIndex !== 0
                     onToggled: editor.datesOnly = checked
                     indicator: Rectangle {
                         x: allDay.leftPadding
@@ -457,13 +493,13 @@ Controls.Dialog {
             Card {
                 title: "Recurrence"
                 Text {
-                    visible: editor.recurringOriginal
+                    visible: editor.editingOccurrence
                     text: "Apply changes to"
                     color: editor.tokens.secondary
                     font.pixelSize: 11
                 }
                 ColumnLayout {
-                    visible: editor.recurringOriginal
+                    visible: editor.editingOccurrence
                     spacing: 0
                     Repeater {
                         model: ["This event", "This and following events", "All events"]
@@ -624,6 +660,17 @@ Controls.Dialog {
                     }
                 }
             }
+            PosterEditor {
+                Layout.fillWidth: true
+                tokens: editor.tokens
+                store: editor.posterStore
+                poster: editor.posterDraft.poster ?? (editor.occurrenceScope ? editor.original?.occurrencePoster : editor.series?.poster) ?? ""
+                inheritedPoster: editor.inheritedPoster
+                highlighted: editor.posterDraft.posterHighlight ?? (editor.occurrenceScope ? editor.original?.occurrencePosterHighlight : undefined)
+                    ?? editor.series?.posterHighlight ?? editor.chosenTask?.posterHighlight ?? false
+                onChanged: value => editor.changePoster({poster: value})
+                onHighlightChanged: value => editor.changePoster({posterHighlight: value})
+            }
             Text {
                 Layout.fillWidth: true
                 visible: text !== ""
@@ -641,6 +688,7 @@ Controls.Dialog {
         spacing: 5
         implicitHeight: 46
         UiButton {
+            objectName: "removeFromEditor"
             Layout.leftMargin: 10
             Layout.bottomMargin: 5
             visible: editor.original !== null

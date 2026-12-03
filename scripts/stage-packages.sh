@@ -20,6 +20,6 @@ for package in plasmoid calendar-plasmoid; do
 done
 
 # The original Focus Tasks components also supply the Calendar design system.
-for component in Theme.qml Glyph.qml UiButton.qml UiMenu.qml UiMenuItem.qml TaskEditor.qml ScheduleEditor.qml Tasks.js CalendarDates.js CategorySelector.qml CategoryEditor.qml WheelTimePicker.qml PlannerDatePicker.qml Seasons.js SeasonalDecoration.qml SeasonalHeader.qml AppearanceSettings.qml; do
+for component in Theme.qml Glyph.qml UiButton.qml UiMenu.qml UiMenuItem.qml TaskEditor.qml ScheduleEditor.qml Tasks.js CalendarDates.js CategorySelector.qml CategoryEditor.qml WheelTimePicker.qml PlannerDatePicker.qml Seasons.js SeasonalDecoration.qml SeasonalHeader.qml SeasonalMotif.qml EventCardSurface.qml PosterEditor.qml Posters.js UiDropdown.qml PlannerDateDialog.qml AppearanceSettings.qml; do
     cp "$project/plasmoid/contents/ui/$component" "$output/calendar-plasmoid/contents/ui/"
 done

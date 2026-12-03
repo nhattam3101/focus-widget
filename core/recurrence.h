@@ -18,6 +18,7 @@ bool isRecurring(const QJsonObject &schedule);
 
 QString occurrenceId(const QString &seriesId, const QDate &day);
 QDate startDate(const QJsonObject &schedule);
+bool hasOccurrence(const QJsonObject &schedule, const QDate &day);
 // Occurrences whose span touches [from, to] (inclusive local dates). Skipped ones are omitted.
 QJsonArray occurrences(const QJsonObject &schedule, const QDate &from, const QDate &to);
 // Number of rule matches strictly before `day` (used to split count-limited series).

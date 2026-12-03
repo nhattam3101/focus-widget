@@ -126,7 +126,7 @@ function summary(tasks) {
 
 function changes(original, task) {
     const patch = {}
-    for (const field of ["title", "description", "categoryId", "priority", "status", "dueDate"]) {
+    for (const field of ["title", "description", "categoryId", "priority", "status", "dueDate", "poster", "posterHighlight"]) {
         if (task[field] !== original[field] && task[field] !== undefined)
             patch[field] = task[field]
     }
