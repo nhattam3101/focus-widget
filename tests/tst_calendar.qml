@@ -45,8 +45,8 @@ Item {
             failOnWarning(/.*/)
             verify(taskStore.ready)
             verify(calendarStore.ready)
-            if (taskStore.tasks.length)
-                taskStore.bulk("remove", taskStore.tasks.map(task => task.id))
+            for (const id of taskStore.tasks.map(task => task.id))
+                verify(taskStore.deleteTask(id))
             tryCompare(calendarStore, "tasks", [])
             calendar.selectedDay = "2028-02-29"
             calendar.preferWeek = true
@@ -109,6 +109,8 @@ Item {
             const start = control(calendar, "scheduleStartTime")
             compare(start.minute, 540)
             const hours = control(calendar, "scheduleStartTime/hours")
+            const flick = control(calendar, "scheduleForm").contentItem
+            flick.contentY = Math.max(0, hours.mapToItem(flick.contentItem, 0, 0).y - 20)
             hours.forceActiveFocus()
             keyClick(Qt.Key_Down)
             tryCompare(start, "minute", 600)
@@ -128,8 +130,7 @@ Item {
             const presets = control(calendar, "durationPresets")
             const preset = presets.children.find(item => item.objectName === "duration/30")
             verify(preset !== undefined)
-            const flick = editor.contentItem.contentItem
-            flick.contentY = flick.contentHeight - flick.height
+            flick.contentY = presets.mapToItem(flick.contentItem, 0, 0).y - 20
             waitForRendering(preset)
             mouseClick(preset)
             compare(editor.durationMinutes, 30)
@@ -144,7 +145,9 @@ Item {
             mouseClick(chosen)
             compare(editor.firstDay, "2028-02-28")
             compare(editor.lastDay, "2028-02-29")
-            mouseClick(control(calendar, "scheduleAllDay"))
+            const allDay = control(calendar, "scheduleAllDay")
+            flick.contentY = Math.max(0, allDay.mapToItem(flick.contentItem, 0, 0).y - 20)
+            mouseClick(allDay)
             compare(editor.datesOnly, true)
             mouseClick(control(calendar, "scheduleAllDay"))
             compare(editor.startMinute, 1425)
@@ -236,10 +239,10 @@ Item {
             mouseClick(control(calendar, "calendarToday"))
             compare(calendar.selectedDay, calendar.today)
             mouseClick(control(calendar, "calendarDate"))
-            const date = control(calendar, "calendarDateInput")
-            date.text = "2027-12-31"
+            control(calendar, "goToDateDialog")
+            keyClick(Qt.Key_Right)
             keyClick(Qt.Key_Return)
-            tryCompare(calendar, "selectedDay", "2027-12-31")
+            tryCompare(calendar, "selectedDay", Dates.addDays(calendar.today, 1))
 
             for (const size of [[420, 360], [720, 480], [960, 620]]) {
                 calendar.width = size[0]
@@ -254,6 +257,79 @@ Item {
             compare(calendar.themeMode, "system")
             calendarConfig.themeMode = "light"
             compare(calendar.dark, false)
+        }
+
+        function test_goToDateCompactAndShortcuts() {
+            calendar.width = 300
+            calendar.height = 320
+            const original = calendar.selectedDay
+            const originalSeason = calendar.activeSeason
+            mouseClick(control(calendar, "calendarDate"))
+            const picker = control(calendar, "goToDateDialog")
+            verify(picker.height <= calendar.height && picker.width <= calendar.width)
+            const yearPicker = control(picker, "pickerYear")
+            mouseClick(yearPicker)
+            tryVerify(() => yearPicker.popup.visible)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !yearPicker.popup.visible && picker.visible)
+            mouseClick(control(picker, "pickerNextMonth"))
+            compare(picker.month, "2028-03-01")
+            const shortcuts = control(picker, "dateShortcuts")
+            const nextWeek = shortcuts.children.find(item => item.objectName === "dateShortcut/2")
+            verify(nextWeek?.visible)
+            mouseClick(nextWeek)
+            compare(picker.selectedDay, Dates.addDays(calendar.today, 7))
+            keyClick(Qt.Key_Escape)
+            tryCompare(picker, "visible", false)
+            compare(calendar.selectedDay, original)
+            mouseClick(control(calendar, "calendarDate"))
+            const tomorrow = shortcuts.children.find(item => item.objectName === "dateShortcut/1")
+            verify(tomorrow?.visible)
+            mouseClick(tomorrow)
+            mouseClick(control(picker, "confirmGoToDate"))
+            tryCompare(calendar, "selectedDay", Dates.addDays(calendar.today, 1))
+            compare(calendar.activeSeason, originalSeason)
+            compare(calendar.weekMode, false)
+            compare(calendarStore.tasks.length, 0)
+            compare(calendarStore.schedules.length, 0)
+        }
+
+        function test_unscheduledTaskActions() {
+            mouseClick(control(calendar, "addUnscheduledTask"))
+            control(calendar, "editorTitle").text = "Created in Weekly Planner"
+            mouseClick(control(calendar, "saveTask"))
+            tryCompare(focusView, "tasks", calendarStore.tasks)
+            compare(calendar.unscheduledTasks.length, 1)
+            const id = calendar.unscheduledTasks[0].id
+            const actions = "unscheduledActions/" + id
+            mouseClick(control(calendar, actions))
+            mouseClick(control(calendar, "editCalendarTask"))
+            control(calendar, "editorTitle").text = "Edited in Weekly Planner"
+            mouseClick(control(calendar, "saveTask"))
+            tryVerify(() => focusView.tasks[0]?.title === "Edited in Weekly Planner")
+            mouseClick(control(calendar, actions))
+            mouseClick(control(calendar, "toggleCalendarStatus"))
+            tryVerify(() => focusView.tasks[0]?.status === "Done")
+            compare(calendar.unscheduledTasks[0].id, id)
+            mouseClick(control(calendar, actions))
+            mouseClick(control(calendar, "deleteCalendarTask"))
+            mouseClick(control(calendar, "confirmDelete"))
+            tryCompare(focusView, "tasks", [])
+            compare(calendar.unscheduledTasks.length, 0)
+        }
+
+        function test_staleUnscheduledEditorDoesNotRecreateDeletedTask() {
+            const task = Tasks.create(taskStore.newId(), "Deleted while editing")
+            verify(taskStore.createTask(task))
+            mouseClick(control(calendar, "unscheduledActions/" + task.id))
+            mouseClick(control(calendar, "editCalendarTask"))
+            control(calendar, "editorTitle").text = "Stale edit"
+            verify(taskStore.deleteTask(task.id))
+            tryCompare(calendarStore, "tasks", [])
+            mouseClick(control(calendar, "saveTask"))
+            compare(calendarStore.tasks.length, 0)
+            compare(calendarStore.error, "This task was deleted.")
+            mouseClick(control(calendar, "cancelEditor"))
         }
 
         function test_focusScheduleMenu() {
@@ -324,7 +400,7 @@ Item {
             mouseClick(later, 24, 12)
             mouseClick(control(calendar, "toggleCalendarStatus"))
             tryVerify(() => focusView.progress.done === 1)
-            mouseClick(later, 24, 12)
+            mouseClick(control(calendar, "event/all-day-drag"), 24, 12)
             mouseClick(control(calendar, "editCalendarTask"))
             control(calendar, "editorTitle").text = "Renamed in Calendar"
             mouseClick(control(calendar, "saveTask"))

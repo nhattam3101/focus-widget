@@ -2,11 +2,11 @@
     "KPackageStructure": "Plasma/Applet",
     "KPlugin": {
         "Id": "io.github.nhattam3101.weeklycalendar",
-        "Name": "Weekly Calendar",
+        "Name": "Weekly Planner",
         "Description": "Schedule tasks in Focus Planner directly from your Plasma desktop",
         "Icon": "/images/calendar.png",
         "Category": "Utilities",
-        "Version": "1.5.1"
+        "Version": "2.2.0"
     },
     "X-Plasma-API-Minimum-Version": "6.0"
 }

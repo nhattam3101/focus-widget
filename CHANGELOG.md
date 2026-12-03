@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0
+
+- Appearance Studio với 20 theme cục bộ, Gallery, bản xem trước và các override tự động trên theme nền.
+- Weekly Planner có Go to date dùng cùng lịch tháng với Schedule Editor.
+
+## 2.1.0 cho KDE Plasma
+
+- Đồng bộ Schedule Editor và lịch lặp từ nhánh Windows 2.1 beta. Nâng kho dùng chung lên schema 3 với backup schema 2.
+- Thêm tạo, sửa, hoàn thành và xóa task trực tiếp từ Unscheduled của Weekly Planner. Task đã hoàn thành vẫn xuất hiện nếu chưa có lịch.
+- Dùng bộ điều khiển và token giao diện chung. Tăng không gian danh sách ở kích thước nhỏ và giữ các tùy chọn giao diện của từng applet Plasma.
+
 ## 1.5.1
 
 - Làm mới header, SVG và mức trang trí cho Christmas, New Year và Tết. Standard là mặc định khi chưa lưu lựa chọn.

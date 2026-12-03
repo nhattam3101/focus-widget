@@ -162,7 +162,7 @@ Item {
             verify(calendar.updateSeasonalPreferences({animations: true}))
             tryVerify(() => tasks.seasonalPreferences.animations && tasks.seasonalPreferences.theme === "tet")
             verify(!calendar.updateSeasonalPreferences({intensity: "invalid"}))
-            compare(calendar.seasonalPreferences.intensity, "minimal")
+            compare(calendar.seasonalPreferences.intensity, "standard")
         }
 
         function test_appearanceDialogAndAnimation() {
@@ -170,18 +170,19 @@ Item {
             click(dialog, "seasonTheme/new-year")
             compare(dialog.previewSeason, "new-year")
             compare(focusView.activeSeason, "default")
+            click(dialog, "appearancePage/Settings")
             click(dialog, "seasonIntensity/festive")
             click(dialog, "appearanceMode/dark")
             click(dialog, "applyAppearance")
             tryCompare(calendarView, "activeSeason", "new-year")
             compare(focusView.themeMode, "dark")
             compare(calendarView.themeMode, "dark")
-            compare(focusView.greeting, "Happy New Year")
-            compare(calendarView.greeting, "Happy New Year")
-            const art = control(calendarView, "calendarSeasonArt")
+            compare(focusView.greeting, "Happy New Year 2027")
+            compare(calendarView.greeting, "Happy New Year 2027")
+            const art = control(calendarView, "seasonalHeaderArtwork")
             compare(art.animating, false)
 
-            verify(calendar.updateSeasonalPreferences({animations: true, greeting: false}))
+            verify(calendar.updateSeasonalPreferences({animations: true, greeting: false, intensity: "festive"}))
             tryCompare(art, "animating", true)
             tryCompare(focusView, "greeting", "")
             calendarView.visible = false
@@ -213,18 +214,72 @@ Item {
             compare(focusView.greeting, "")
             const emblem = control(focusView, "focusSeasonEmblem")
             tryCompare(emblem, "status", Image.Ready)
-            verify(!findChild(focusView, "focusSeasonArt").visible)
-            verify(tasks.updateSeasonalPreferences({intensity: "standard"}))
-            tryCompare(calendarView, "headerArt", true)
-            compare(calendarView.greeting, "")
+            verify(!findChild(focusView, "seasonalHeaderArtwork").visible)
+            verify(tasks.createTask(Tasks.create(tasks.newId(), "Keep task visible at minimum size")))
+            for (const theme of ["christmas", "new-year", "tet"]) {
+                verify(tasks.updateSeasonalPreferences({theme: theme, intensity: "standard"}))
+                tryCompare(calendarView, "activeSeason", theme)
+                for (const view of [focusView, calendarView]) {
+                    const art = control(view, "seasonalHeaderArtwork")
+                    tryCompare(art, "status", Image.Ready)
+                    verify(art.paintedHeight >= 24)
+                }
+                verify(control(focusView, "taskList").height >= 36)
+                verify(control(calendarView, "calendarTimeline").height >= 40)
+            }
+            compare(calendarView.greeting, "Chúc mừng năm mới")
             const dialog = openDialog(focusView, "themeButton", "focusAppearanceSettings")
+            const preview = named(dialog, "appearancePreview")
+            verify(preview !== null)
+            const previewArt = findChild(preview, "seasonalHeaderArtwork")
+            tryCompare(previewArt, "status", Image.Ready)
             const apply = control(dialog, "applyAppearance")
             verify(apply.mapToItem(focusView, 0, apply.height).y <= focusView.height)
             verify(dialog.height <= focusView.height)
+            click(dialog, "appearancePage/Settings")
             verify(control(dialog, "appearanceScroll").contentHeight > control(dialog, "appearanceScroll").height)
             click(dialog, "cancelAppearance")
             taskConfig.themeMode = ""
             compare(focusView.themeMode, "system")
+        }
+
+        function test_registryAndSharedOverrides() {
+            compare(Object.keys(Seasons.registry).length, 20)
+            compare(Seasons.automaticThemes.length, 7)
+            for (const [day, theme] of [
+                ["2026-02-12", "valentine"], ["2026-02-14", "valentine"], ["2026-02-15", "tet"],
+                ["2026-09-01", "vietnam-national-day"], ["2026-09-04", "default"],
+                ["2026-09-17", "default"], ["2026-09-18", "mid-autumn"],
+                ["2026-09-25", "mid-autumn"], ["2026-09-26", "default"],
+                ["2028-10-03", "mid-autumn"], ["2034-09-26", "mid-autumn"],
+                ["2026-10-24", "default"], ["2026-10-25", "halloween"], ["2026-11-01", "default"]
+            ]) {
+                // Tết outranks Valentine in 2026.
+                compare(Seasons.themeForDay(day, Seasons.tetDays,
+                    theme === "valentine" ? {tet: false} : {}), theme, day)
+            }
+            compare(Seasons.themeForDay("2026-02-14"), "tet")
+            verify(tasks.updateSeasonalPreferences({mode: "automatic", baseTheme: "nord"}))
+            clock.day = "2026-12-13"
+            compare(focusView.activeSeason, "christmas")
+            tryCompare(calendarView, "activeSeason", "christmas")
+            verify(calendar.updateSeasonalPreferences({overrides: {christmas: false}}))
+            verify(tasks.updateSeasonalPreferences({overrides: {"new-year": false}}))
+            tryCompare(focusView, "activeSeason", "nord")
+            clock.day = "2026-12-28"
+            tryCompare(calendarView, "activeSeason", "nord")
+            verify(tasks.updateSeasonalPreferences({overrides: {christmas: true, "new-year": true}}))
+            clock.day = "2027-01-01"
+            tryCompare(calendarView, "activeSeason", "new-year")
+            clock.day = "2027-01-06"
+            compare(focusView.activeSeason, "nord")
+            for (const id of Object.keys(Seasons.registry)) {
+                verify(tasks.updateSeasonalPreferences({mode: "manual", theme: id}))
+                tryCompare(calendarView, "activeSeason", id)
+                compare(focusView.activeSeason, id)
+                if (Seasons.registry[id].decoration === "banner")
+                    tryCompare(control(calendarView, "seasonalHeaderArtwork"), "status", Image.Ready)
+            }
         }
     }
 }

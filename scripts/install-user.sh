@@ -12,7 +12,7 @@ calendar_id=io.github.nhattam3101.weeklycalendar
 export QT_QPA_PLATFORM=offscreen
 
 usage() {
-    printf 'Usage: %s [--package-only|--tasks-only|--calendar-only|--place|--uninstall tasks|calendar|--rollback BACKUP]\n' "$0" >&2
+    printf 'Usage: %s [--package-only|--tasks-only|--calendar-only|--staged DIRECTORY|--place|--uninstall tasks|calendar|--rollback BACKUP]\n' "$0" >&2
     exit 2
 }
 
@@ -32,7 +32,7 @@ backup_current() {
     fi
     if [[ -d "$data/focus-planner" ]]; then
         mkdir "$backup/data"
-        for file in planner.json planner.previous.json planner.schema1.backup legacy-appletsrc.backup legacy-appletsrc.pre14.backup; do
+        for file in planner.json planner.previous.json planner.schema1.backup planner.schema2.backup legacy-appletsrc.backup legacy-appletsrc.pre14.backup; do
             if [[ -f "$data/focus-planner/$file" ]]; then
                 cp -a -- "$data/focus-planner/$file" "$backup/data/"
             fi
@@ -112,12 +112,19 @@ case "${1:-}" in
     ""|--package-only|--tasks-only|--calendar-only)
         (( $# <= 1 )) || usage
         ;;
+    --staged)
+        [[ $# == 2 && -f "$2/plasmoid/metadata.json" && -f "$2/calendar-plasmoid/metadata.json" ]] || usage
+        ;;
     *) usage ;;
 esac
 
-stage="$(mktemp -d "${TMPDIR:-/tmp}/focus-planner-packages.XXXXXXXX")"
-trap 'rm -rf -- "$stage"' EXIT
-"$project/scripts/stage-packages.sh" "$stage"
+if [[ "${1:-}" == --staged ]]; then
+    stage="$(cd -- "$2" && pwd)"
+else
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/focus-planner-packages.XXXXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
+    "$project/scripts/stage-packages.sh" "$stage"
+fi
 declare -a ids=() sources=()
 if [[ "${1:-}" != --calendar-only ]] && ! diff -qr -- "$stage/plasmoid" "$installed/$tasks_id" >/dev/null 2>&1; then
     ids+=("$tasks_id")

@@ -17,6 +17,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTimeZone>
 #include <QUuid>
 
 #include <algorithm>
@@ -252,23 +253,33 @@ void patch(QJsonObject &record, const QVariantMap &changes, const QStringList &f
     }
 }
 
-const QStringList seasonalFields{"mode", "theme", "intensity", "greeting", "animations"};
+const QStringList seasonalFields{"mode", "theme", "baseTheme", "intensity", "greeting", "animations"};
+
+bool validThemeId(const QJsonValue &value)
+{
+    static const QRegularExpression id("^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$");
+    const auto text = value.toString();
+    return text.size() <= 64 && id.match(text).hasMatch();
+}
 
 QJsonObject seasonalSettings(const QJsonObject &snapshot)
 {
     const auto stored = snapshot.value("seasonalPreferences").toObject();
     QJsonObject settings{{"mode", "automatic"}, {"theme", "default"}, {"intensity", "standard"},
+                         {"baseTheme", "default"}, {"overrides", QJsonObject{}},
                          {"greeting", true}, {"animations", false}};
-    patch(settings, stored.toVariantMap(), seasonalFields);
+    for (auto it = stored.begin(); it != stored.end(); ++it)
+        settings.insert(it.key(), it.value());
     return settings;
 }
 
 bool validSeasonalSettings(const QJsonObject &settings)
 {
     return QStringList{"automatic", "manual"}.contains(settings.value("mode").toString())
-        && QStringList{"default", "christmas", "new-year", "tet"}.contains(settings.value("theme").toString())
+        && validThemeId(settings.value("theme")) && validThemeId(settings.value("baseTheme"))
         && QStringList{"minimal", "standard", "festive"}.contains(settings.value("intensity").toString())
-        && settings.value("greeting").isBool() && settings.value("animations").isBool();
+        && settings.value("greeting").isBool() && settings.value("animations").isBool()
+        && settings.value("overrides").isObject();
 }
 
 QJsonArray existingPlasmaApplets()
@@ -402,9 +413,20 @@ bool Repository::updateSeasonalPreferences(const QVariantMap &changes)
 {
     return transact([&](QJsonObject &snapshot) -> QString {
         auto settings = seasonalSettings(snapshot);
-        if (!validSeasonalSettings(settings))
-            settings = seasonalSettings({});
         patch(settings, changes, seasonalFields);
+        if (changes.contains("overrides")) {
+            const auto updates = QJsonValue::fromVariant(changes.value("overrides"));
+            if (!updates.isObject())
+                return tr("Invalid seasonal overrides.");
+            auto overrides = settings.value("overrides").toObject();
+            const auto entries = updates.toObject();
+            for (auto it = entries.begin(); it != entries.end(); ++it) {
+                if (!validThemeId(it.key()) || !it.value().isBool())
+                    return tr("Invalid seasonal override.");
+                overrides.insert(it.key(), it.value());
+            }
+            settings.insert("overrides", overrides);
+        }
         if (!validSeasonalSettings(settings))
             return tr("Choose a supported seasonal theme and intensity.");
         snapshot.insert("seasonalPreferences", settings);
@@ -526,28 +548,20 @@ bool Repository::initialize()
     const bool exists = QFileInfo::exists(m_file);
     auto snapshot = readObject(m_file);
     if (validSnapshot(snapshot)) {
-        if (!snapshot.contains("legacyLightApplets")) {
-            // Persist the startup defaults before writing any appearance preference.
+        if (snapshot.value("schemaVersion").toInt() == 2) {
+            const auto backup = m_directory + "/planner.schema2.backup";
+            if (!QFileInfo::exists(backup) && !writeSnapshot(backup, snapshot)) {
+                setError(tr("Could not back up the planner before upgrading."));
+                return false;
+            }
+            snapshot.insert("schemaVersion", 3);
+        }
+        if (!snapshot.contains("legacyLightApplets"))
             snapshot.insert("legacyLightApplets", existingPlasmaApplets());
-            if (!writeSnapshot(m_file, snapshot)) {
-                setError(tr("Could not keep the previous widget appearance defaults."));
-                return false;
-            }
-        }
-        if (snapshot.value("schemaVersion").toInt() < 3) {
-            // Schema 2 -> 3: recurrence fields are optional, so existing records stay untouched.
-            // The previous file is kept once, then the upgrade is written atomically.
-            const auto schema2Backup = m_directory + "/planner.schema2.backup";
-            auto upgraded = snapshot;
-            upgraded.insert("schemaVersion", 3);
-            if (!validSnapshot(upgraded)
-                || (!QFileInfo::exists(schema2Backup) && !writeSnapshot(schema2Backup, snapshot))
-                || !writeSnapshot(m_file, upgraded)) {
-                setError(tr("Could not upgrade the planner to schema 3. The original data is still available."));
-                return false;
-            }
-        }
-        return true;
+        if (writeSnapshot(m_file, snapshot))
+            return true;
+        setError(tr("Could not upgrade the planner. The original data is still available."));
+        return false;
     }
     if (exists && (snapshot.value("schemaVersion").toInt() != 1
         || !snapshot.value("tasks").isArray() || !snapshot.value("schedules").isArray())) {
@@ -644,7 +658,9 @@ void Repository::reload()
     }
     if (QFileInfo::exists(m_file) && !m_watcher.files().contains(m_file))
         m_watcher.addPath(m_file);
-    const auto snapshot = readSnapshot(m_file);
+    auto snapshot = readSnapshot(m_file);
+    if (snapshot.value("schemaVersion").toInt() == 2)
+        snapshot = initialize() ? readSnapshot(m_file) : QJsonObject{};
     if (snapshot.isEmpty()) {
         if (m_seenStore || m_error.isEmpty())
             setError(tr("Shared planner storage is missing, invalid, or from a newer version."));
@@ -670,7 +686,8 @@ bool Repository::transact(const std::function<QString(QJsonObject &)> &operation
         return false;
     }
     const auto before = readSnapshot(m_file);
-    if (before.isEmpty()) {
+    if (before.value("schemaVersion").toInt() != 3) {
+        lock.unlock();
         reload();
         return false;
     }
@@ -766,8 +783,11 @@ bool Repository::saveSchedule(const QVariantMap &fields, bool editing, const QVa
             return tr("This schedule was deleted or its ID is already in use.");
         auto schedule = editing ? schedules[index].toObject() : QJsonObject{{"id", id}, {"createdAt", timestamp()}};
         patch(schedule, fields, scheduleFields);
-        if (schedule.value("recurrence").isNull())
+        if (schedule.value("recurrence").isNull()) {
             schedule.remove("recurrence");
+            schedule.remove("exceptions");
+            schedule.remove("doneDates");
+        }
         if (!validSchedule(schedule))
             return tr("Enter a valid date and an end time after the start.");
         if (indexOf(tasks, schedule.value("taskId").toString()) == -1)
@@ -923,8 +943,8 @@ bool Repository::setOccurrenceDone(const QString &seriesId, const QString &day, 
         if (index == -1)
             return tr("This schedule was deleted.");
         auto series = schedules[index].toObject();
-        if (!Recurrence::isRecurring(series))
-            return tr("This schedule does not repeat.");
+        if (!Recurrence::hasOccurrence(series, date(day)))
+            return tr("This occurrence no longer exists.");
         QSet<QString> dates;
         for (const auto &entry : series.value("doneDates").toArray())
             dates.insert(entry.toString());
@@ -965,6 +985,8 @@ void truncateSeries(QJsonObject &series, const QDate &day)
 
 bool Repository::removeOccurrence(const QString &seriesId, const QString &day, const QString &scope)
 {
+    if (scope != "this" && scope != "following" && scope != "all")
+        return false;
     return transact([&](QJsonObject &snapshot) -> QString {
         auto schedules = snapshot.value("schedules").toArray();
         const auto index = indexOf(schedules, seriesId);
@@ -972,6 +994,8 @@ bool Repository::removeOccurrence(const QString &seriesId, const QString &day, c
         if (index == -1)
             return tr("This schedule was deleted.");
         auto series = schedules[index].toObject();
+        if (scope != "all" && !Recurrence::hasOccurrence(series, date))
+            return tr("This occurrence no longer exists.");
         if (!Recurrence::isRecurring(series) || scope == "all"
             || (scope == "following" && date <= Recurrence::startDate(series))) {
             schedules.removeAt(index);
@@ -992,6 +1016,8 @@ bool Repository::removeOccurrence(const QString &seriesId, const QString &day, c
 bool Repository::editOccurrence(const QString &seriesId, const QString &day, const QString &scope,
                                 const QVariantMap &fields)
 {
+    if (scope != "this" && scope != "following" && scope != "all")
+        return false;
     return transact([&](QJsonObject &snapshot) -> QString {
         auto tasks = snapshot.value("tasks").toArray();
         auto schedules = snapshot.value("schedules").toArray();
@@ -1001,6 +1027,8 @@ bool Repository::editOccurrence(const QString &seriesId, const QString &day, con
             return tr("This schedule was deleted.");
         auto series = schedules[index].toObject();
         const bool recurring = Recurrence::isRecurring(series);
+        if (scope != "all" && !Recurrence::hasOccurrence(series, date))
+            return tr("This occurrence no longer exists.");
         const bool allDay = fields.contains("isAllDay") ? fields.value("isAllDay").toBool() : series.value("isAllDay").toBool();
         auto current = recurring ? Recurrence::baseOccurrence(series, date) : series;
         const auto exception = series.value("exceptions").toObject().value(day).toObject();
@@ -1020,12 +1048,27 @@ bool Repository::editOccurrence(const QString &seriesId, const QString &day, con
             task.insert("updatedAt", timestamp());
             tasks[taskIndex] = task;
         }
+        if (!hasRule && newStart == occStart && newEnd == occEnd && allDay == series.value("isAllDay").toBool()) {
+            snapshot.insert("tasks", tasks);
+            return {};
+        }
 
         QString effective = scope;
         if (!recurring || (scope == "following" && date <= Recurrence::startDate(series)))
             effective = "all";
 
         if (effective == "this") {
+            if (allDay != series.value("isAllDay").toBool())
+                return tr("Change the series to switch between all-day and timed events.");
+            auto edited = series;
+            edited.insert("startDateTime", newStart);
+            edited.insert("endDateTime", newEnd);
+            if (!validBaseSchedule(edited))
+                return tr("Enter a valid date and an end time after the start.");
+            if (newStart == occStart && newEnd == occEnd) {
+                snapshot.insert("tasks", tasks);
+                return {};
+            }
             auto exceptions = series.value("exceptions").toObject();
             exceptions.insert(day, QJsonObject{{"startDateTime", newStart}, {"endDateTime", newEnd}});
             series.insert("exceptions", exceptions);
@@ -1046,11 +1089,11 @@ bool Repository::editOccurrence(const QString &seriesId, const QString &day, con
             } else {
                 const auto start = QDateTime::fromString(newStart, Qt::ISODateWithMs);
                 const auto length = start.msecsTo(QDateTime::fromString(newEnd, Qt::ISODateWithMs));
-                const QDateTime baseStart(baseDay.addDays(shift), start.toLocalTime().time(), Qt::LocalTime);
+                const QDateTime baseStart(baseDay.addDays(shift), start.toLocalTime().time(), QTimeZone::LocalTime);
                 moved.insert("startDateTime", baseStart.toUTC().toString(Qt::ISODateWithMs));
                 moved.insert("endDateTime", baseStart.addMSecs(length).toUTC().toString(Qt::ISODateWithMs));
             }
-            if (shift != 0)
+            if (allDay != series.value("isAllDay").toBool())
                 moved.remove("exceptions");
             if (hasRule) {
                 if (rule.isObject()) moved.insert("recurrence", rule);
@@ -1060,11 +1103,11 @@ bool Repository::editOccurrence(const QString &seriesId, const QString &day, con
             schedules[index] = moved;
         } else {
             QJsonObject tail = series;
-            const int before = Recurrence::countBefore(series, date);
+            const auto previousRule = series.value("recurrence").toObject();
             truncateSeries(series, date);
             auto tailRule = hasRule && rule.isObject() ? rule.toObject() : tail.value("recurrence").toObject();
             if (!hasRule && tailRule.value("endType").toString() == "count")
-                tailRule.insert("count", qMax(1, tailRule.value("count").toInt() - before));
+                tailRule.insert("count", qMax(1, previousRule.value("count").toInt() - Recurrence::countBefore(tail, date)));
             tail.insert("id", newId());
             tail.insert("isAllDay", allDay);
             tail.insert("startDateTime", newStart);
@@ -1080,12 +1123,13 @@ bool Repository::editOccurrence(const QString &seriesId, const QString &day, con
             QJsonObject exceptions;
             const auto old = tail.value("exceptions").toObject();
             for (auto it = old.begin(); it != old.end(); ++it) {
-                if (newDay == date && QDate::fromString(it.key(), Qt::ISODate) >= date)
+                if (tail.contains("recurrence") && allDay == series.value("isAllDay").toBool()
+                    && newDay == date && QDate::fromString(it.key(), Qt::ISODate) > date)
                     exceptions.insert(it.key(), it.value());
             }
             QJsonArray done;
             for (const auto &entry : tail.value("doneDates").toArray()) {
-                if (newDay == date && QDate::fromString(entry.toString(), Qt::ISODate) >= date)
+                if (tail.contains("recurrence") && newDay == date && QDate::fromString(entry.toString(), Qt::ISODate) >= date)
                     done.append(entry);
             }
             tail.insert("exceptions", exceptions);

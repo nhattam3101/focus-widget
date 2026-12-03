@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FocusPlanner VERSION 2.1.0 LANGUAGES CXX)
+project(FocusPlanner VERSION 2.2.0 LANGUAGES CXX)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -25,4 +25,11 @@ if(FOCUS_PLANNER_PLASMA_TEST)
     find_package(PlasmaQuick REQUIRED)
     add_executable(plasma-smoke tests/plasma_smoke.cpp)
     target_link_libraries(plasma-smoke PRIVATE Qt6::Quick Qt6::Test Plasma::Plasma Plasma::PlasmaQuick)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(recurrence-test tests/recurrence_test.cpp core/repository.cpp core/recurrence.cpp)
+    target_link_libraries(recurrence-test PRIVATE Qt6::Core KF6::ConfigCore)
+    add_test(NAME recurrence COMMAND recurrence-test)
 endif()

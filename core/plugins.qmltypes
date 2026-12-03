@@ -79,6 +79,34 @@ Module {
             Parameter { name: "id"; type: "string" }
         }
         Method {
+            name: "occurrences"
+            type: "QVariantList"
+            Parameter { name: "from"; type: "string" }
+            Parameter { name: "to"; type: "string" }
+        }
+        Method {
+            name: "setOccurrenceDone"
+            type: "bool"
+            Parameter { name: "seriesId"; type: "string" }
+            Parameter { name: "day"; type: "string" }
+            Parameter { name: "done"; type: "bool" }
+        }
+        Method {
+            name: "editOccurrence"
+            type: "bool"
+            Parameter { name: "seriesId"; type: "string" }
+            Parameter { name: "day"; type: "string" }
+            Parameter { name: "scope"; type: "string" }
+            Parameter { name: "fields"; type: "QVariantMap" }
+        }
+        Method {
+            name: "removeOccurrence"
+            type: "bool"
+            Parameter { name: "seriesId"; type: "string" }
+            Parameter { name: "day"; type: "string" }
+            Parameter { name: "scope"; type: "string" }
+        }
+        Method {
             name: "bulk"
             type: "QVariantMap"
             Parameter { name: "action"; type: "string" }

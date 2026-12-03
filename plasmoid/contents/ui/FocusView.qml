@@ -17,7 +17,7 @@ Controls.Pane {
     readonly property string localDay: localClock?.day || Seasons.calendarDay(currentDate)
     readonly property var seasonalSettings: repository.seasonalPreferences ?? Seasons.preferences
     readonly property string activeSeason: Seasons.effectiveTheme(seasonalSettings, localDay)
-    readonly property string greeting: seasonalSettings.greeting
+    readonly property string greeting: seasonalSettings.greeting && seasonalSettings.intensity !== "minimal"
         ? Seasons.greetingForTheme(activeSeason, localDay) : ""
 
     // Plasma exposes the keys declared in main.xml dynamically.
@@ -28,7 +28,6 @@ Controls.Pane {
     readonly property bool ready: repository.ready
     // Recurring tasks show today's occurrence state, so completing one never completes the series.
     readonly property var recurringToday: {
-        repository.schedules
         const map = new Map()
         for (const schedule of repository.schedules) {
             if (schedule.recurrence)
@@ -58,6 +57,7 @@ Controls.Pane {
         }
         repository.editTask(task.id, { status: status })
     }
+    readonly property var bulkTasks: repository.tasks.filter(task => !recurringToday.has(task.id))
     readonly property var schedulesByTask: {
         const grouped = new Map()
         const upcoming = repository.occurrences(localDay || Dates.dayKey(new Date()),
@@ -176,9 +176,9 @@ Controls.Pane {
 
     function bulkCount(action) {
         switch (action) {
-        case "complete": return progress.total - progress.done
-        case "clear": return progress.done
-        case "remove": return progress.total
+        case "complete": return bulkTasks.filter(task => task.status !== "Done").length
+        case "clear": return bulkTasks.filter(task => task.status === "Done").length
+        case "remove": return bulkTasks.length
         }
         return 0
     }
@@ -187,14 +187,14 @@ Controls.Pane {
         if (!ready || bulkCount(action) === 0)
             return
         pendingDeletion = action
-        confirmedIds = tasks.filter(task => action === "remove" || task.status === "Done").map(task => task.id)
+        confirmedIds = bulkTasks.filter(task => action === "remove" || task.status === "Done").map(task => task.id)
         bulkConfirmation.open()
     }
 
     function applyBulkAction(action) {
         if (!ready)
             return false
-        const ids = action === "complete" ? tasks.filter(task => task.status !== "Done").map(task => task.id) : confirmedIds
+        const ids = action === "complete" ? bulkTasks.filter(task => task.status !== "Done").map(task => task.id) : confirmedIds
         const token = repository.bulk(action, ids)
         if (token.count === undefined)
             return false
@@ -223,7 +223,7 @@ Controls.Pane {
     function showTask(task, deleting) {
         startWithDelete = deleting
         editingExisting = tasks.some(item => item.id === task.id)
-        editingTask = task
+        editingTask = repository.tasks.find(item => item.id === task.id) ?? task
     }
 
     function revealStatus(status) {
@@ -413,8 +413,7 @@ Controls.Pane {
         }
     }
 
-    ColumnLayout {
-        anchors.fill: parent
+    contentItem: ColumnLayout {
         spacing: view.compact ? theme.sm : theme.md
 
         SeasonalHeader {
@@ -443,7 +442,7 @@ Controls.Pane {
                         ornament: true
                         visible: view.activeSeason !== "default" && !seasonalHeader.styled
                         objectName: "focusSeasonEmblem"
-                        animate: view.seasonalSettings.animations && !seasonalHeader.styled
+                        animate: view.seasonalSettings.animations && seasonalHeader.festive && !seasonalHeader.compact && !seasonalHeader.styled
                     }
                 }
                 ColumnLayout {
@@ -486,7 +485,7 @@ Controls.Pane {
                         UiMenuItem {
                             objectName: "focusAppearanceSettings"
                             tokens: theme
-                            text: "Appearance settings…"
+                            text: "Appearance Studio…"
                             onTriggered: appearanceDialog.begin()
                         }
                         Controls.ButtonGroup { id: themeGroup }
@@ -700,6 +699,7 @@ Controls.Pane {
                     visible: view.filteredTasks.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    Layout.minimumHeight: 36
                     clip: true
                     spacing: 1
                     boundsBehavior: Flickable.StopAtBounds

@@ -17,7 +17,7 @@ Controls.Pane {
     readonly property string localDay: localClock?.day || Seasons.calendarDay(now)
     readonly property var seasonalSettings: repository.seasonalPreferences ?? Seasons.preferences
     readonly property string activeSeason: Seasons.effectiveTheme(seasonalSettings, localDay)
-    readonly property string greeting: seasonalSettings.greeting
+    readonly property string greeting: seasonalSettings.greeting && seasonalSettings.intensity !== "minimal"
         ? Seasons.greetingForTheme(activeSeason, localDay) : ""
 
     // Plasma exposes the KConfig schema dynamically.
@@ -37,8 +37,10 @@ Controls.Pane {
     readonly property bool weekMode: preferWeek && width >= 600
     property bool showUnscheduled: true
     property var selectedEvent: null
+    property string selectedTaskId: ""
     property var taskToEdit: null
     property bool deleteTaskOnOpen: false
+    property bool creatingTask: false
     property var dragPreview: null
 
     readonly property string weekStart: Dates.monday(selectedDay)
@@ -48,10 +50,11 @@ Controls.Pane {
     readonly property var taskById: new Map(repository.tasks.map(task => [task.id, task]))
     readonly property var unscheduledTasks: {
         const scheduledIds = new Set(repository.schedules.map(schedule => schedule.taskId))
-        return repository.tasks.filter(task => task.status !== "Done" && !scheduledIds.has(task.id))
+        return repository.tasks.filter(task => !scheduledIds.has(task.id))
     }
     readonly property var visibleOccurrences: {
-        repository.schedules // re-evaluate whenever the stored snapshot changes
+        repository.schedules // Occurrences and completion are derived from the current snapshot.
+        repository.tasks
         return repository.occurrences(Dates.addDays(days[0], -1), Dates.addDays(days[days.length - 1], 1))
     }
     readonly property var dayModels: days.map(key => {
@@ -111,10 +114,7 @@ Controls.Pane {
                                                   hourHeight * Math.max(0, now.getHours() - 1)))
     }
     function chooseDay() {
-        dateInput.text = selectedDay
-        dateDialog.open()
-        dateInput.forceActiveFocus()
-        dateInput.selectAll()
+        dateDialog.begin(selectedDay)
     }
     function rangeLabel() {
         if (!weekMode)
@@ -127,16 +127,19 @@ Controls.Pane {
     function openSchedule(taskId, schedule, day, minute) {
         scheduleEditor.begin(taskId, schedule, day, minute)
     }
-    function showActions(schedule) {
+    function showActions(schedule, taskId) {
         selectedEvent = schedule
+        selectedTaskId = schedule?.taskId ?? taskId
         eventMenu.x = Math.max(0, (width - eventMenu.width) / 2)
         eventMenu.y = Math.max(0, (height - eventMenu.implicitHeight) / 2)
         eventMenu.open()
     }
-    function editEventTask(deleting) {
-        const task = taskById.get(selectedEvent?.taskId)
+    function editEventTask(deleting, creating = false) {
+        const task = creating ? Tasks.create(repository.newId(), "", Tasks.defaultCategory(repository.categories))
+                              : taskById.get(selectedTaskId)
         if (!task)
             return
+        creatingTask = creating
         deleteTaskOnOpen = deleting
         taskToEdit = task
         taskDialog.open()
@@ -239,49 +242,21 @@ Controls.Pane {
         tokens: theme
     }
 
-    Controls.Dialog {
+    PlannerDateDialog {
         id: dateDialog
+        objectName: "goToDateDialog"
         parent: view
-        anchors.centerIn: parent
-        width: Math.min(270, view.availableWidth)
+        tokens: theme
         title: "Go to date"
-        modal: true
-        dim: false
-        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
-        onOpened: dateError.text = ""
-        onAccepted: {
-            if (dateInput.text && Tasks.validDate(dateInput.text))
-                view.selectedDay = dateInput.text
-            else {
-                open()
-                dateError.text = "Use a real date in YYYY-MM-DD format."
-                dateInput.forceActiveFocus()
-            }
-        }
-        contentItem: ColumnLayout {
-            Controls.TextField {
-                id: dateInput
-                objectName: "calendarDateInput"
-                Layout.fillWidth: true
-                placeholderText: "YYYY-MM-DD"
-                Accessible.name: "Date"
-                onAccepted: dateDialog.accept()
-            }
-            Label {
-                id: dateError
-                color: theme.danger
-                visible: text !== ""
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-            }
-        }
+        today: view.today
+        onChosen: day => view.selectedDay = day
     }
 
     UiMenu {
         id: eventMenu
         parent: view
         tokens: theme
-        readonly property var task: view.taskById.get(view.selectedEvent?.taskId)
+        readonly property var task: view.taskById.get(view.selectedTaskId)
         UiMenuItem {
             objectName: "editCalendarTask"
             tokens: theme
@@ -292,9 +267,10 @@ Controls.Pane {
         UiMenuItem {
             objectName: "editCalendarSchedule"
             tokens: theme
-            text: "Edit schedule…"
+            text: view.selectedEvent ? "Edit schedule…" : "Schedule…"
             enabled: !!eventMenu.task
-            onTriggered: view.openSchedule("", view.selectedEvent, view.selectedDay, 540)
+            onTriggered: view.openSchedule(view.selectedEvent ? "" : view.selectedTaskId,
+                                           view.selectedEvent, view.selectedDay, 540)
         }
         UiMenuItem {
             objectName: "toggleCalendarStatus"
@@ -310,6 +286,7 @@ Controls.Pane {
             objectName: "removeCalendarSchedule"
             tokens: theme
             text: "Remove schedule…"
+            visible: !!view.selectedEvent
             destructive: true
             enabled: !!eventMenu.task
             onTriggered: removeDialog.open()
@@ -334,6 +311,28 @@ Controls.Pane {
         modal: true
         dim: false
         standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        background: Rectangle {
+            radius: theme.cardRadius
+            color: theme.surface
+            border.color: theme.border
+        }
+        header: Label {
+            text: removeDialog.title
+            leftPadding: theme.md
+            topPadding: theme.md
+            color: theme.ink
+            font.weight: Font.DemiBold
+            font.pixelSize: theme.taskSize
+        }
+        footer: Controls.DialogButtonBox {
+            background: Item {}
+            alignment: Qt.AlignRight
+            delegate: UiButton {
+                tokens: theme
+                variant: Controls.DialogButtonBox.buttonRole === Controls.DialogButtonBox.AcceptRole ? "danger" : "neutral"
+            }
+        }
+        onOpened: removeScope.currentIndex = 0
         onAccepted: view.selectedEvent.recurring
             ? view.repository.removeOccurrence(view.selectedEvent.seriesId, view.selectedEvent.occurrenceDate,
                                                ["this", "following", "all"][removeScope.currentIndex])
@@ -344,8 +343,9 @@ Controls.Pane {
                 text: "The task and its other schedules will be kept."
                 wrapMode: Text.WordWrap
             }
-            Controls.ComboBox {
+            UiDropdown {
                 id: removeScope
+                tokens: theme
                 Layout.fillWidth: true
                 visible: !!view.selectedEvent?.recurring
                 model: ["This event", "This and following events", "All events"]
@@ -374,12 +374,14 @@ Controls.Pane {
                 tokens: theme
                 task: view.taskToEdit
                 repository: view.repository
-                existing: true
+                existing: !view.creatingTask
                 confirmOnOpen: view.deleteTaskOnOpen
-                hasSchedules: true
+                hasSchedules: view.repository.schedules.some(schedule => schedule.taskId === task.id)
                 onCanceled: taskDialog.close()
                 onSaved: fields => {
-                    if (view.repository.editTask(task.id, Tasks.changes(task, fields)))
+                    const saved = existing ? view.repository.editTask(task.id, Tasks.changes(task, fields))
+                                           : view.repository.createTask(fields)
+                    if (saved)
                         taskDialog.close()
                     else
                         errorText = view.repository.error
@@ -405,7 +407,7 @@ Controls.Pane {
             compact: view.height < 400
             greeting: view.greeting
             animations: view.seasonalSettings.animations
-            wide: true
+            wide: view.weekMode
             contentItem: RowLayout {
                 spacing: 8
                 Item {
@@ -424,7 +426,7 @@ Controls.Pane {
                         ornament: true
                         visible: view.activeSeason !== "default" && !seasonalHeader.styled
                         objectName: "calendarSeasonEmblem"
-                        animate: view.seasonalSettings.animations && !seasonalHeader.styled
+                        animate: view.seasonalSettings.animations && seasonalHeader.festive && !seasonalHeader.compact && !seasonalHeader.styled
                     }
                 }
                 ColumnLayout {
@@ -435,7 +437,7 @@ Controls.Pane {
                         text: "Weekly Planner"
                         color: seasonalHeader.titleColor
                         elide: Text.ElideRight
-                        font.pixelSize: 18
+                        font.pixelSize: theme.titleSize
                         font.weight: Font.DemiBold
                     }
                 }
@@ -467,7 +469,7 @@ Controls.Pane {
                         UiMenuItem {
                             tokens: theme
                             objectName: "calendarAppearanceSettings"
-                            text: "Appearance settings…"
+                            text: "Appearance Studio…"
                             onTriggered: appearanceDialog.begin()
                         }
                     }
@@ -757,14 +759,28 @@ Controls.Pane {
             }
         }
 
-        UiButton {
-            objectName: "toggleUnscheduled"
-            Layout.alignment: Qt.AlignLeft
-            tokens: theme
-            variant: "ghost"
-            controlHeight: 25
-            text: (view.showUnscheduled ? "▾  " : "▸  ") + "Unscheduled   " + view.unscheduledTasks.length
-            onClicked: view.showUnscheduled = !view.showUnscheduled
+        RowLayout {
+            Layout.fillWidth: true
+            UiButton {
+                objectName: "toggleUnscheduled"
+                tokens: theme
+                variant: "ghost"
+                controlHeight: 25
+                text: (view.showUnscheduled ? "▾  " : "▸  ") + "Unscheduled   " + view.unscheduledTasks.length
+                onClicked: view.showUnscheduled = !view.showUnscheduled
+            }
+            Item { Layout.fillWidth: true }
+            UiButton {
+                objectName: "addUnscheduledTask"
+                tokens: theme
+                glyph: "plus"
+                controlHeight: 25
+                variant: "ghost"
+                tooltip: "Add unscheduled task"
+                Accessible.name: tooltip
+                enabled: view.repository.ready
+                onClicked: view.editEventTask(false, true)
+            }
         }
 
         Label {
@@ -789,7 +805,8 @@ Controls.Pane {
                 id: unscheduledItem
                 required property var modelData
                 width: ListView.view.width - 6
-                height: 25
+                height: 28
+                objectName: "unscheduled/" + modelData.id
                 text: modelData.title
                 Accessible.name: "Schedule " + text
                 onClicked: view.openSchedule(modelData.id, null, view.selectedDay, 540)
@@ -823,8 +840,23 @@ Controls.Pane {
                     Label {
                         Layout.fillWidth: true
                         text: unscheduledItem.text
+                        font.strikeout: unscheduledItem.modelData.status === "Done"
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
+                    }
+                    Label {
+                        text: unscheduledItem.modelData.priority
+                        color: theme.secondary
+                        font.pixelSize: theme.captionSize
+                    }
+                    UiButton {
+                        objectName: "unscheduledActions/" + unscheduledItem.modelData.id
+                        tokens: theme
+                        glyph: "more"
+                        variant: "ghost"
+                        controlHeight: 24
+                        Accessible.name: "Actions for " + unscheduledItem.text
+                        onClicked: view.showActions(null, unscheduledItem.modelData.id)
                     }
                 }
             }

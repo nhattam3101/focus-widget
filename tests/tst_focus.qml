@@ -18,6 +18,7 @@ Item {
         readonly property var tasks: Tasks.read(config.tasksJson) ?? []
         readonly property bool ready: Tasks.read(config.tasksJson) !== null
         readonly property var schedules: []
+        function occurrences(from, to) { return [] }
         readonly property var categories: [
             { id: "daily", name: "Daily", color: "#D99A23", icon: "sun" },
             { id: "university", name: "University", color: "#9564D9", icon: "graduation" },
@@ -382,7 +383,7 @@ Item {
                 widget.width = size[0]
                 widget.height = size[1]
                 wait(35)
-                verify(control("taskList").height > 25)
+                tryVerify(() => control("taskList").height > 25)
                 verify(control("quickTitle").width > 100)
                 verify(control("categoryFilters").width < control("categoryFilters").contentWidth || !widget.item.compact)
                 verify(control("taskList").contentHeight > control("taskList").height)

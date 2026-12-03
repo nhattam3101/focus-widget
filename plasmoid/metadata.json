@@ -6,7 +6,7 @@
         "Description": "A local task list for your KDE Plasma desktop",
         "Icon": "/images/sticky-note.png",
         "Category": "Utilities",
-        "Version": "1.5.1"
+        "Version": "2.2.0"
     },
     "X-Plasma-API-Minimum-Version": "6.0"
 }

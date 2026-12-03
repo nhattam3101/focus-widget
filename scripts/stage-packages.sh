@@ -8,7 +8,7 @@ fi
 project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p -- "$1"
 output="$(cd -- "$1" && pwd)"
-cmake -S "$project" -B "$output/build" -DCMAKE_BUILD_TYPE=Release
+cmake -S "$project" -B "$output/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build "$output/build" --parallel 4
 cmake --install "$output/build" --prefix "$output/module"
 
@@ -20,6 +20,6 @@ for package in plasmoid calendar-plasmoid; do
 done
 
 # The original Focus Tasks components also supply the Calendar design system.
-for component in Theme.qml Glyph.qml UiButton.qml UiMenu.qml UiMenuItem.qml TaskEditor.qml ScheduleEditor.qml Tasks.js CalendarDates.js CategorySelector.qml CategoryEditor.qml WheelTimePicker.qml PlannerDatePicker.qml Seasons.js SeasonalDecoration.qml SeasonalHeader.qml AppearanceSettings.qml; do
+for component in Theme.qml Glyph.qml UiButton.qml UiDropdown.qml UiMenu.qml UiMenuItem.qml TaskEditor.qml ScheduleEditor.qml Tasks.js CalendarDates.js CategorySelector.qml CategoryEditor.qml WheelTimePicker.qml PlannerDatePicker.qml PlannerDateDialog.qml Seasons.js SeasonalDecoration.qml SeasonalHeader.qml AppearanceSettings.qml; do
     cp "$project/plasmoid/contents/ui/$component" "$output/calendar-plasmoid/contents/ui/"
 done

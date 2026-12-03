@@ -51,3 +51,9 @@ if test -s "$data/planner.schema1.backup"; then
         mv -- "$restore" "$data/planner.json"
 fi
 ```
+
+## Schema 3 và lịch lặp
+
+Lần đầu nạp 2.1, repository lấy cùng khóa ghi để lưu bản schema 2 vào `planner.schema2.backup` và nâng `planner.json` bằng một lần commit atomic. ID, task, category, lịch cũ và tùy chọn theo mùa được giữ nguyên. Mỗi lịch lặp lưu một chuỗi, kèm ngoại lệ và trạng thái hoàn thành theo ngày gốc. Các lần xuất hiện trong lịch được tính từ dữ liệu đó.
+
+Bản 1.4 và 1.5 cần schema 2. Khi quay lại, giữ một bản sao của `planner.json` schema 3 trước, rồi phục hồi `planner.schema2.backup` theo quy trình ở phần phục hồi JSON. Thực hiện khi các widget đã ngừng đọc và ghi kho. Bản schema 2 phản ánh dữ liệu tại thời điểm nâng cấp, vì vậy các thay đổi thực hiện sau lần nâng cấp vẫn nằm trong bản schema 3 đã giữ.

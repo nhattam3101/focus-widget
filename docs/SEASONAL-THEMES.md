@@ -56,3 +56,11 @@ Giữ instance trên Desktop. Nếu shell vẫn đang chạy phiên bản cũ, l
 - Cấu hình và đồng bộ. `core/localday.{h,cpp}`, `core/repository.{h,cpp}`, `core/plugin.cpp`, `core/plugins.qmltypes` và `CMakeLists.txt`.
 - UI và branding. `Theme.qml`, `Seasons.js`, `SeasonalDecoration.qml`, `AppearanceSettings.qml`, `FocusView.qml`, `CalendarView.qml`, hai `main.qml` và `contents/config/main.xml`, cùng `assets/seasons/`.
 - Đóng gói và kiểm thử. Hai `metadata.json`, `scripts/{stage-packages,test,place-on-desktop}`, `tests/{tst_seasonal.qml,tst_storage.qml,plasma_smoke.cpp}`.
+
+## Appearance Studio 2.2
+
+Thêm theme bằng một entry trong `plasmoid/contents/ui/Seasons.js` và SVG cục bộ trong `assets/seasons/<id>/`. `banner` dùng cảnh đầy đủ, `ribbon` dùng họa tiết nhẹ, `none` dùng palette gốc. Gallery lấy icon nhỏ từ `preview` hoặc `ornament`. Cả hai applet được đóng gói cùng registry.
+
+Automatic áp dụng rule có priority cao nhất trong số override đang bật, rồi trở về Base Theme khi hết khoảng ngày. Thứ tự ưu tiên là Tết, New Year, Christmas, Vietnam National Day, Halloween, Mid-Autumn và Valentine. Tết giữ bảng 2024–2035 của bản trước. Trung thu có dữ liệu ngày 15 tháng 8 âm lịch Việt Nam (tháng thường) giai đoạn 2024–2199. Ngoài phạm vi bảng, hai theme vẫn chọn được thủ công. [Lịch âm Việt Nam của Hồ Ngọc Đức](https://honguyenviet.com/amlich/JavaScript/)
+
+Schema 3 giữ nguyên. `seasonalPreferences` tiếp tục dùng `theme` cho lựa chọn Manual và có thêm `baseTheme` cùng `overrides`. Theme nền mặc định là Default, các override mặc định bật. Update override chỉ ghi những khóa đã thay đổi và giữ nguyên tùy chọn cũ khác.

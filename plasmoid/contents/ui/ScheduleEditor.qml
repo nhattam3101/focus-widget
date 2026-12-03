@@ -60,6 +60,7 @@ Controls.Dialog {
         return text
     }
     readonly property bool recurringOriginal: !!original?.recurrence
+    readonly property bool editingOccurrence: !!original?.occurrenceDate && recurringOriginal
     readonly property string seriesId: original?.seriesId ?? original?.id ?? ""
     readonly property string occurrenceDay: original?.occurrenceDate
         ?? (original ? (original.isAllDay ? original.startDateTime : Dates.dayKey(new Date(original.startDateTime))) : "")
@@ -112,7 +113,7 @@ Controls.Dialog {
         repeatEnd = rule?.endType ?? "never"
         untilDay = rule?.until ?? ""
         repeatCount = rule?.count ?? 10
-        scopeIndex = 0
+        scopeIndex = editingOccurrence ? 0 : 2
         const start = original && !datesOnly ? new Date(original.startDateTime) : Dates.timeOn(defaultDay, defaultMinute)
         const end = original && !datesOnly ? new Date(original.endDateTime) : Dates.timeOn(defaultDay, defaultMinute + 60)
         firstDay = datesOnly ? original.startDateTime : start ? Dates.dayKey(start) : defaultDay
@@ -197,15 +198,22 @@ Controls.Dialog {
             return
         }
         const rule = buildRule()
-        if (rule?.until && rule.until < firstDay) {
+        if (rule?.until && rule.until < firstDay && (!recurringOriginal || scopeIndex !== 0)) {
             validation = "The repeat end date must not be before the first event."
             return
         }
         if (recurringOriginal) {
             const change = { startDateTime: previewRange.start, endDateTime: previewRange.end, isAllDay: datesOnly }
+            for (const key of ["startDateTime", "endDateTime", "isAllDay"]) {
+                if (change[key] === original[key])
+                    delete change[key]
+            }
             const scope = scopeIds[scopeIndex]
-            if (scope !== "this")
+            const previousRule = original.recurrence
+            if (scope !== "this" && (!rule || Object.keys(rule).length !== Object.keys(previousRule).length
+                    || Object.keys(rule).some(key => String(rule[key]) !== String(previousRule[key])))) {
                 change.recurrence = rule
+            }
             if (categoryChanged)
                 change.categoryId = category.selectedId
             if (repository.editOccurrence(seriesId, occurrenceDay, scope, change))
@@ -242,7 +250,7 @@ Controls.Dialog {
     palette.placeholderText: tokens.muted
 
     background: Rectangle {
-        radius: 20
+        radius: editor.tokens.cardRadius
         color: editor.tokens.surface
         border.color: editor.tokens.border
     }
@@ -270,6 +278,7 @@ Controls.Dialog {
     }
 
     contentItem: Controls.ScrollView {
+        objectName: "scheduleForm"
         clip: true
         contentWidth: availableWidth
         contentHeight: form.implicitHeight
@@ -367,6 +376,7 @@ Controls.Dialog {
                     objectName: "scheduleAllDay"
                     text: "All day"
                     checked: editor.datesOnly
+                    enabled: !editor.editingOccurrence || editor.scopeIndex !== 0
                     onToggled: editor.datesOnly = checked
                     indicator: Rectangle {
                         x: allDay.leftPadding
@@ -457,13 +467,13 @@ Controls.Dialog {
             Card {
                 title: "Recurrence"
                 Text {
-                    visible: editor.recurringOriginal
+                    visible: editor.editingOccurrence
                     text: "Apply changes to"
                     color: editor.tokens.secondary
                     font.pixelSize: 11
                 }
                 ColumnLayout {
-                    visible: editor.recurringOriginal
+                    visible: editor.editingOccurrence
                     spacing: 0
                     Repeater {
                         model: ["This event", "This and following events", "All events"]
@@ -641,6 +651,7 @@ Controls.Dialog {
         spacing: 5
         implicitHeight: 46
         UiButton {
+            objectName: "removeFromEditor"
             Layout.leftMargin: 10
             Layout.bottomMargin: 5
             visible: editor.original !== null
