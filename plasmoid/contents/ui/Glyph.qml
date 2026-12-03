@@ -100,6 +100,38 @@ Canvas {
                 ctx.lineTo(12 + 9.5 * Math.cos(angle), 12 + 9.5 * Math.sin(angle))
             }
             break
+        case "none":
+            ctx.arc(12, 12, 8, 0, 2 * Math.PI)
+            ctx.moveTo(6.5, 17.5); ctx.lineTo(17.5, 6.5)
+            break
+        case "daily":
+            ctx.arc(12, 12, 7.5, 0.6, 2 * Math.PI - 0.9)
+            ctx.moveTo(15.5, 3.5); ctx.lineTo(19.5, 5.5); ctx.lineTo(16.5, 9)
+            break
+        case "weekly":
+            ctx.roundedRect(4, 6, 16, 15, 3, 3)
+            ctx.moveTo(4, 11); ctx.lineTo(20, 11)
+            ctx.moveTo(8, 4); ctx.lineTo(8, 8)
+            ctx.moveTo(16, 4); ctx.lineTo(16, 8)
+            ctx.moveTo(8, 16); ctx.lineTo(16, 16)
+            break
+        case "weekdays":
+            for (const x of [5, 8.5, 12, 15.5, 19]) { ctx.moveTo(x, 7); ctx.lineTo(x, 17) }
+            break
+        case "monthly":
+            ctx.roundedRect(4, 6, 16, 15, 3, 3)
+            ctx.moveTo(4, 11); ctx.lineTo(20, 11)
+            ctx.moveTo(8, 4); ctx.lineTo(8, 8)
+            ctx.moveTo(16, 4); ctx.lineTo(16, 8)
+            ctx.moveTo(9, 15); ctx.lineTo(9.1, 15); ctx.moveTo(15, 15); ctx.lineTo(15.1, 15)
+            ctx.moveTo(9, 18); ctx.lineTo(9.1, 18); ctx.moveTo(15, 18); ctx.lineTo(15.1, 18)
+            break
+        case "custom":
+            ctx.moveTo(4, 8); ctx.lineTo(20, 8)
+            ctx.moveTo(4, 16); ctx.lineTo(20, 16)
+            ctx.moveTo(15, 5); ctx.lineTo(15, 11)
+            ctx.moveTo(9, 13); ctx.lineTo(9, 19)
+            break
         case "moon":
             ctx.moveTo(13, 3.4)
             ctx.bezierCurveTo(10, 10, 14.4, 15, 20.6, 13.4)

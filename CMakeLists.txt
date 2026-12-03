@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FocusPlanner VERSION 1.5.1 LANGUAGES CXX)
+project(FocusPlanner VERSION 2.1.0 LANGUAGES CXX)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -13,7 +13,7 @@ endif()
 find_package(Qt6 REQUIRED COMPONENTS Core Qml)
 find_package(KF6Config REQUIRED)
 
-add_library(focusplannerplugin MODULE core/plugin.cpp core/repository.cpp core/repository.h core/localday.cpp core/localday.h)
+add_library(focusplannerplugin MODULE core/plugin.cpp core/repository.cpp core/repository.h core/localday.cpp core/localday.h core/recurrence.cpp core/recurrence.h)
 target_link_libraries(focusplannerplugin PRIVATE Qt6::Core Qt6::Qml KF6::ConfigCore)
 install(TARGETS focusplannerplugin LIBRARY DESTINATION FocusPlanner)
 install(FILES core/qmldir core/plugins.qmltypes DESTINATION FocusPlanner)

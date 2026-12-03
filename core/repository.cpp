@@ -1,4 +1,5 @@
 #include "repository.h"
+#include "recurrence.h"
 
 #ifndef Q_OS_WIN
 #include <KConfig>
@@ -22,7 +23,7 @@
 
 namespace {
 const QStringList taskFields{"title", "description", "categoryId", "priority", "status", "dueDate"};
-const QStringList scheduleFields{"taskId", "startDateTime", "endDateTime", "isAllDay"};
+const QStringList scheduleFields{"taskId", "startDateTime", "endDateTime", "isAllDay", "recurrence"};
 
 QString timestamp()
 {
@@ -113,7 +114,7 @@ bool validTask(const QJsonObject &task)
         && dueDate.isString() && (dueDate.toString().isEmpty() || date(dueDate.toString()).isValid());
 }
 
-bool validSchedule(const QJsonObject &schedule)
+bool validBaseSchedule(const QJsonObject &schedule)
 {
     if (idOf(schedule).isEmpty() || !schedule.value("isAllDay").isBool())
         return false;
@@ -126,9 +127,25 @@ bool validSchedule(const QJsonObject &schedule)
     return start.endsWith('Z') && end.endsWith('Z') && from.isValid() && to.isValid() && from < to;
 }
 
+bool validSchedule(const QJsonObject &schedule)
+{
+    return validBaseSchedule(schedule) && Recurrence::validExtras(schedule);
+}
+
+QSet<QString> recurringTasks(const QJsonArray &schedules)
+{
+    QSet<QString> ids;
+    for (const auto &record : schedules) {
+        if (Recurrence::isRecurring(record.toObject()))
+            ids.insert(record.toObject().value("taskId").toString());
+    }
+    return ids;
+}
+
 bool validSnapshot(const QJsonObject &snapshot)
 {
-    if (snapshot.value("schemaVersion").toInt() != 2
+    const int version = snapshot.value("schemaVersion").toInt();
+    if ((version != 2 && version != 3)
         || !snapshot.value("tasks").isArray() || !snapshot.value("schedules").isArray()
         || !snapshot.value("categories").isArray() || snapshot.value("categories").toArray().isEmpty())
         return false;
@@ -498,7 +515,7 @@ void Repository::setError(const QString &message)
 bool Repository::initialize()
 {
     const auto current = readObject(m_file);
-    if (validSnapshot(current) && current.contains("legacyLightApplets"))
+    if (validSnapshot(current) && current.contains("legacyLightApplets") && current.value("schemaVersion").toInt() == 3)
         return true;
     QLockFile lock(m_file + ".lock");
     if (!lock.tryLock(150)) {
@@ -514,6 +531,19 @@ bool Repository::initialize()
             snapshot.insert("legacyLightApplets", existingPlasmaApplets());
             if (!writeSnapshot(m_file, snapshot)) {
                 setError(tr("Could not keep the previous widget appearance defaults."));
+                return false;
+            }
+        }
+        if (snapshot.value("schemaVersion").toInt() < 3) {
+            // Schema 2 -> 3: recurrence fields are optional, so existing records stay untouched.
+            // The previous file is kept once, then the upgrade is written atomically.
+            const auto schema2Backup = m_directory + "/planner.schema2.backup";
+            auto upgraded = snapshot;
+            upgraded.insert("schemaVersion", 3);
+            if (!validSnapshot(upgraded)
+                || (!QFileInfo::exists(schema2Backup) && !writeSnapshot(schema2Backup, snapshot))
+                || !writeSnapshot(m_file, upgraded)) {
+                setError(tr("Could not upgrade the planner to schema 3. The original data is still available."));
                 return false;
             }
         }
@@ -584,7 +614,7 @@ bool Repository::initialize()
     }
 
     const auto before = snapshot;
-    snapshot.insert("schemaVersion", 2);
+    snapshot.insert("schemaVersion", 3);
     snapshot.insert("legacyLightApplets", exists ? existingPlasmaApplets() : QJsonArray{});
     snapshot.insert("tasks", tasks);
     snapshot.insert("schedules", before.value("schedules").toArray());
@@ -736,6 +766,8 @@ bool Repository::saveSchedule(const QVariantMap &fields, bool editing, const QVa
             return tr("This schedule was deleted or its ID is already in use.");
         auto schedule = editing ? schedules[index].toObject() : QJsonObject{{"id", id}, {"createdAt", timestamp()}};
         patch(schedule, fields, scheduleFields);
+        if (schedule.value("recurrence").isNull())
+            schedule.remove("recurrence");
         if (!validSchedule(schedule))
             return tr("Enter a valid date and an end time after the start.");
         if (indexOf(tasks, schedule.value("taskId").toString()) == -1)
@@ -769,10 +801,12 @@ QVariantMap Repository::bulk(const QString &action, const QStringList &selected)
 {
     QJsonArray affected;
     QJsonArray deletedSchedules;
-    const QSet<QString> ids(selected.begin(), selected.end());
+    QSet<QString> ids(selected.begin(), selected.end());
     if (!transact([&](QJsonObject &snapshot) -> QString {
         auto tasks = snapshot.value("tasks").toArray();
         auto schedules = snapshot.value("schedules").toArray();
+        // Recurring series are never completed or deleted in bulk; occurrences carry their own state.
+        ids.subtract(recurringTasks(schedules));
         if (action == "complete") {
             for (int index = 0; index < tasks.size(); ++index) {
                 auto task = tasks[index].toObject();
@@ -846,6 +880,218 @@ bool Repository::undo(const QVariantMap &token)
                 return left.toMap().value("sortOrder").toDouble() < right.toMap().value("sortOrder").toDouble();
             });
             tasks = QJsonArray::fromVariantList(ordered);
+        }
+        snapshot.insert("tasks", tasks);
+        snapshot.insert("schedules", schedules);
+        return {};
+    });
+}
+
+QVariantList Repository::occurrences(const QString &from, const QString &to) const
+{
+    const auto first = QDate::fromString(from, Qt::ISODate);
+    const auto last = QDate::fromString(to, Qt::ISODate);
+    QJsonArray result;
+    if (!first.isValid() || !last.isValid() || last < first || first.daysTo(last) > 400)
+        return {};
+    QSet<QString> doneTasks;
+    for (const auto &task : m_snapshot.value("tasks").toArray()) {
+        if (task.toObject().value("status") == QJsonValue("Done"))
+            doneTasks.insert(idOf(task));
+    }
+    for (const auto &record : m_snapshot.value("schedules").toArray()) {
+        auto schedule = record.toObject();
+        if (Recurrence::isRecurring(schedule)) {
+            for (const auto &occurrence : Recurrence::occurrences(schedule, first, last))
+                result.append(occurrence);
+            continue;
+        }
+        schedule.insert("seriesId", idOf(record));
+        schedule.insert("recurring", false);
+        schedule.insert("done", doneTasks.contains(schedule.value("taskId").toString()));
+        schedule.insert("occurrenceDate", Recurrence::startDate(schedule).toString(Qt::ISODate));
+        result.append(schedule);
+    }
+    return result.toVariantList();
+}
+
+bool Repository::setOccurrenceDone(const QString &seriesId, const QString &day, bool done)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto schedules = snapshot.value("schedules").toArray();
+        const auto index = indexOf(schedules, seriesId);
+        if (index == -1)
+            return tr("This schedule was deleted.");
+        auto series = schedules[index].toObject();
+        if (!Recurrence::isRecurring(series))
+            return tr("This schedule does not repeat.");
+        QSet<QString> dates;
+        for (const auto &entry : series.value("doneDates").toArray())
+            dates.insert(entry.toString());
+        if (done) dates.insert(day); else dates.remove(day);
+        auto list = QStringList(dates.begin(), dates.end());
+        list.sort();
+        series.insert("doneDates", QJsonArray::fromStringList(list));
+        schedules[index] = series;
+        snapshot.insert("schedules", schedules);
+        return {};
+    });
+}
+
+namespace {
+// Ends the series the day before `day`, keeping only earlier exceptions/completions.
+void truncateSeries(QJsonObject &series, const QDate &day)
+{
+    auto rule = series.value("recurrence").toObject();
+    rule.insert("endType", "until");
+    rule.insert("until", day.addDays(-1).toString(Qt::ISODate));
+    rule.remove("count");
+    series.insert("recurrence", rule);
+    QJsonObject exceptions;
+    const auto old = series.value("exceptions").toObject();
+    for (auto it = old.begin(); it != old.end(); ++it) {
+        if (QDate::fromString(it.key(), Qt::ISODate) < day)
+            exceptions.insert(it.key(), it.value());
+    }
+    QJsonArray done;
+    for (const auto &entry : series.value("doneDates").toArray()) {
+        if (QDate::fromString(entry.toString(), Qt::ISODate) < day)
+            done.append(entry);
+    }
+    series.insert("exceptions", exceptions);
+    series.insert("doneDates", done);
+}
+}
+
+bool Repository::removeOccurrence(const QString &seriesId, const QString &day, const QString &scope)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto schedules = snapshot.value("schedules").toArray();
+        const auto index = indexOf(schedules, seriesId);
+        const auto date = QDate::fromString(day, Qt::ISODate);
+        if (index == -1)
+            return tr("This schedule was deleted.");
+        auto series = schedules[index].toObject();
+        if (!Recurrence::isRecurring(series) || scope == "all"
+            || (scope == "following" && date <= Recurrence::startDate(series))) {
+            schedules.removeAt(index);
+        } else if (scope == "following") {
+            truncateSeries(series, date);
+            schedules[index] = series;
+        } else {
+            auto exceptions = series.value("exceptions").toObject();
+            exceptions.insert(day, QJsonObject{{"skipped", true}});
+            series.insert("exceptions", exceptions);
+            schedules[index] = series;
+        }
+        snapshot.insert("schedules", schedules);
+        return {};
+    });
+}
+
+bool Repository::editOccurrence(const QString &seriesId, const QString &day, const QString &scope,
+                                const QVariantMap &fields)
+{
+    return transact([&](QJsonObject &snapshot) -> QString {
+        auto tasks = snapshot.value("tasks").toArray();
+        auto schedules = snapshot.value("schedules").toArray();
+        const auto index = indexOf(schedules, seriesId);
+        const auto date = QDate::fromString(day, Qt::ISODate);
+        if (index == -1 || !date.isValid())
+            return tr("This schedule was deleted.");
+        auto series = schedules[index].toObject();
+        const bool recurring = Recurrence::isRecurring(series);
+        const bool allDay = fields.contains("isAllDay") ? fields.value("isAllDay").toBool() : series.value("isAllDay").toBool();
+        auto current = recurring ? Recurrence::baseOccurrence(series, date) : series;
+        const auto exception = series.value("exceptions").toObject().value(day).toObject();
+        const auto occStart = exception.value("startDateTime").toString(current.value("startDateTime").toString());
+        const auto occEnd = exception.value("endDateTime").toString(current.value("endDateTime").toString());
+        const auto newStart = fields.value("startDateTime", occStart).toString();
+        const auto newEnd = fields.value("endDateTime", occEnd).toString();
+        const bool hasRule = fields.contains("recurrence");
+        const auto rule = QJsonValue::fromVariant(fields.value("recurrence"));
+
+        if (fields.contains("categoryId")) {
+            const auto taskIndex = indexOf(tasks, series.value("taskId").toString());
+            if (taskIndex < 0)
+                return tr("The scheduled task was deleted.");
+            auto task = tasks[taskIndex].toObject();
+            patch(task, fields, {"categoryId"});
+            task.insert("updatedAt", timestamp());
+            tasks[taskIndex] = task;
+        }
+
+        QString effective = scope;
+        if (!recurring || (scope == "following" && date <= Recurrence::startDate(series)))
+            effective = "all";
+
+        if (effective == "this") {
+            auto exceptions = series.value("exceptions").toObject();
+            exceptions.insert(day, QJsonObject{{"startDateTime", newStart}, {"endDateTime", newEnd}});
+            series.insert("exceptions", exceptions);
+            schedules[index] = series;
+        } else if (effective == "all") {
+            // Move the series by the same offset the edited occurrence moved.
+            QDate newDay = date;
+            if (allDay) newDay = QDate::fromString(newStart, Qt::ISODate);
+            else newDay = QDateTime::fromString(newStart, Qt::ISODateWithMs).toLocalTime().date();
+            const auto shift = date.daysTo(newDay);
+            const auto baseDay = Recurrence::startDate(series);
+            QJsonObject moved = series;
+            moved.insert("isAllDay", allDay);
+            if (allDay) {
+                const auto length = QDate::fromString(newStart, Qt::ISODate).daysTo(QDate::fromString(newEnd, Qt::ISODate));
+                moved.insert("startDateTime", baseDay.addDays(shift).toString(Qt::ISODate));
+                moved.insert("endDateTime", baseDay.addDays(shift + length).toString(Qt::ISODate));
+            } else {
+                const auto start = QDateTime::fromString(newStart, Qt::ISODateWithMs);
+                const auto length = start.msecsTo(QDateTime::fromString(newEnd, Qt::ISODateWithMs));
+                const QDateTime baseStart(baseDay.addDays(shift), start.toLocalTime().time(), Qt::LocalTime);
+                moved.insert("startDateTime", baseStart.toUTC().toString(Qt::ISODateWithMs));
+                moved.insert("endDateTime", baseStart.addMSecs(length).toUTC().toString(Qt::ISODateWithMs));
+            }
+            if (shift != 0)
+                moved.remove("exceptions");
+            if (hasRule) {
+                if (rule.isObject()) moved.insert("recurrence", rule);
+                else { moved.remove("recurrence"); moved.remove("exceptions"); moved.remove("doneDates"); }
+            }
+            moved.insert("updatedAt", timestamp());
+            schedules[index] = moved;
+        } else {
+            QJsonObject tail = series;
+            const int before = Recurrence::countBefore(series, date);
+            truncateSeries(series, date);
+            auto tailRule = hasRule && rule.isObject() ? rule.toObject() : tail.value("recurrence").toObject();
+            if (!hasRule && tailRule.value("endType").toString() == "count")
+                tailRule.insert("count", qMax(1, tailRule.value("count").toInt() - before));
+            tail.insert("id", newId());
+            tail.insert("isAllDay", allDay);
+            tail.insert("startDateTime", newStart);
+            tail.insert("endDateTime", newEnd);
+            tail.insert("createdAt", timestamp());
+            tail.insert("updatedAt", timestamp());
+            if (hasRule && !rule.isObject())
+                tail.remove("recurrence");
+            else
+                tail.insert("recurrence", tailRule);
+            QDate newDay = allDay ? QDate::fromString(newStart, Qt::ISODate)
+                                  : QDateTime::fromString(newStart, Qt::ISODateWithMs).toLocalTime().date();
+            QJsonObject exceptions;
+            const auto old = tail.value("exceptions").toObject();
+            for (auto it = old.begin(); it != old.end(); ++it) {
+                if (newDay == date && QDate::fromString(it.key(), Qt::ISODate) >= date)
+                    exceptions.insert(it.key(), it.value());
+            }
+            QJsonArray done;
+            for (const auto &entry : tail.value("doneDates").toArray()) {
+                if (newDay == date && QDate::fromString(entry.toString(), Qt::ISODate) >= date)
+                    done.append(entry);
+            }
+            tail.insert("exceptions", exceptions);
+            tail.insert("doneDates", done);
+            schedules[index] = series;
+            schedules.insert(index + 1, tail);
         }
         snapshot.insert("tasks", tasks);
         snapshot.insert("schedules", schedules);

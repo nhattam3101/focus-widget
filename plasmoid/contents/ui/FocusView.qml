@@ -26,13 +26,47 @@ Controls.Pane {
         repository.legacyLightApplets?.includes(instanceId) ?? false)
     // qmllint enable missing-property
     readonly property bool ready: repository.ready
-    readonly property var tasks: repository.tasks
+    // Recurring tasks show today's occurrence state, so completing one never completes the series.
+    readonly property var recurringToday: {
+        repository.schedules
+        const map = new Map()
+        for (const schedule of repository.schedules) {
+            if (schedule.recurrence)
+                map.set(schedule.taskId, null)
+        }
+        if (map.size && localDay) {
+            for (const occurrence of repository.occurrences(localDay, localDay)) {
+                if (occurrence.recurring && (!map.get(occurrence.taskId) || !occurrence.done))
+                    map.set(occurrence.taskId, occurrence)
+            }
+        }
+        return map
+    }
+    readonly property var tasks: repository.tasks.map(task => {
+        if (!recurringToday.has(task.id))
+            return task
+        const today = recurringToday.get(task.id)
+        const open = task.status === "Done" ? "To Do" : task.status
+        return Object.assign({}, task, { status: today?.done ? "Done" : open })
+    })
+    function requestStatus(task, status) {
+        const today = recurringToday.get(task.id)
+        if (recurringToday.has(task.id) && status !== "In Progress") {
+            if (today)
+                repository.setOccurrenceDone(today.seriesId, today.occurrenceDate, status === "Done")
+            return
+        }
+        repository.editTask(task.id, { status: status })
+    }
     readonly property var schedulesByTask: {
         const grouped = new Map()
+        const upcoming = repository.occurrences(localDay || Dates.dayKey(new Date()),
+                                                Dates.addDays(localDay || Dates.dayKey(new Date()), 60))
         for (const schedule of repository.schedules) {
             if (!grouped.has(schedule.taskId))
                 grouped.set(schedule.taskId, [])
-            grouped.get(schedule.taskId).push(schedule)
+            const next = schedule.recurrence ? upcoming.find(item => item.seriesId === schedule.id) : null
+            grouped.get(schedule.taskId).push(next ? Object.assign({}, schedule, next, { id: schedule.id }) : schedule)
         }
         return grouped
     }
@@ -714,7 +748,7 @@ Controls.Pane {
                                 onScheduleRequested: scheduleEditor.begin(task.id, null, Dates.dayKey(new Date()), 540)
                                 onEditRequested: view.showTask(task, false)
                                 onDeleteRequested: view.showTask(task, true)
-                                onStatusRequested: status => view.repository.editTask(task.id, { status: status })
+                                onStatusRequested: status => view.requestStatus(task, status)
                             }
                         }
                         Component {

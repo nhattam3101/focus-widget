@@ -154,26 +154,15 @@ Controls.Dialog {
                     placeholderText: "#007AFF"
                     maximumLength: 7
                 }
-                Controls.ComboBox {
+                UiDropdown {
                     id: iconPicker
                     objectName: "categoryIcon"
                     Accessible.name: "Category icon"
+                    tokens: editor.tokens
                     model: editor.iconNames
+                    icons: editor.iconIds
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    implicitHeight: 34
-                    indicator: Glyph {
-                        x: iconPicker.width - 21
-                        y: (iconPicker.height - height) / 2
-                        name: "chevron"
-                        tint: editor.tokens.secondary
-                        width: 13; height: 13
-                    }
-                    background: Rectangle {
-                        radius: 9
-                        color: editor.tokens.secondarySurface
-                        border.color: iconPicker.visualFocus ? editor.tokens.accent : "transparent"
-                    }
                 }
             }
             UiButton {

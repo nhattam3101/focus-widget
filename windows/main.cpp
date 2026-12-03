@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
     QCoreApplication::setOrganizationName("FocusPlanner");
     QCoreApplication::setApplicationName("FocusPlanner");
     app.setQuitOnLastWindowClosed(false);
-    const QString serverName = QStringLiteral("FocusPlanner-1.5.1-User");
+    const QString serverName = QStringLiteral("FocusPlanner-2.1.0-User");
     QLocalSocket probe; probe.connectToServer(serverName);
     if (probe.waitForConnected(300)) { probe.write("show"); probe.waitForBytesWritten(300); return 0; }
     QLocalServer::removeServer(serverName);

@@ -71,7 +71,7 @@ function scheduleInfo(schedules, now) {
                                               : Date.parse(schedule.endDateTime)
     const ordered = schedules.slice().sort((a, b) => start(a) - start(b))
     const nearest = ordered.find(schedule => end(schedule) > now.getTime()) ?? ordered[ordered.length - 1]
-    return summary(nearest) + (ordered.length > 1 ? " · " + ordered.length + " schedules" : "")
+    return (nearest.recurrence ? "↻ " : "") + summary(nearest) + (ordered.length > 1 ? " · " + ordered.length + " schedules" : "")
 }
 
 function timedLayout(schedules, key) {

@@ -1,5 +1,5 @@
 ﻿#define MyAppName "Focus Planner"
-#define MyAppVersion "1.5.1"
+#define MyAppVersion "2.1.0-beta.1"
 [Setup]
 AppId={{1A6F9E5A-70AB-4B64-B57F-841C4E882DA1}
 AppName={#MyAppName}

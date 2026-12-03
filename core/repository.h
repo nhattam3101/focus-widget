@@ -39,6 +39,10 @@ public:
     Q_INVOKABLE bool deleteTask(const QString &id);
     Q_INVOKABLE bool saveSchedule(const QVariantMap &fields, bool editing, const QVariantMap &newTask);
     Q_INVOKABLE bool removeSchedule(const QString &id);
+    Q_INVOKABLE QVariantList occurrences(const QString &from, const QString &to) const;
+    Q_INVOKABLE bool setOccurrenceDone(const QString &seriesId, const QString &day, bool done);
+    Q_INVOKABLE bool editOccurrence(const QString &seriesId, const QString &day, const QString &scope, const QVariantMap &fields);
+    Q_INVOKABLE bool removeOccurrence(const QString &seriesId, const QString &day, const QString &scope);
     Q_INVOKABLE QVariantMap bulk(const QString &action, const QStringList &selected);
     Q_INVOKABLE bool undo(const QVariantMap &token);
 

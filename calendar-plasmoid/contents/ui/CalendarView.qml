@@ -50,8 +50,12 @@ Controls.Pane {
         const scheduledIds = new Set(repository.schedules.map(schedule => schedule.taskId))
         return repository.tasks.filter(task => task.status !== "Done" && !scheduledIds.has(task.id))
     }
+    readonly property var visibleOccurrences: {
+        repository.schedules // re-evaluate whenever the stored snapshot changes
+        return repository.occurrences(Dates.addDays(days[0], -1), Dates.addDays(days[days.length - 1], 1))
+    }
     readonly property var dayModels: days.map(key => {
-        const schedules = repository.schedules.filter(schedule => Dates.onDay(schedule, key))
+        const schedules = visibleOccurrences.filter(schedule => Dates.onDay(schedule, key))
         return { key: key, allDay: schedules.filter(schedule => schedule.isAllDay),
                  timed: Dates.timedLayout(schedules.filter(schedule => !schedule.isAllDay), key) }
     })
@@ -173,9 +177,12 @@ Controls.Pane {
             if (slot.allDay && schedule) {
                 const shift = (Date.parse(slot.key) - Date.parse(originalDay)) / 86400000
                 if (shift !== 0) {
-                    repository.saveSchedule({ id: schedule.id,
-                        startDateTime: Dates.addDays(schedule.startDateTime, shift),
-                        endDateTime: Dates.addDays(schedule.endDateTime, shift) }, true, {})
+                    const moved = { startDateTime: Dates.addDays(schedule.startDateTime, shift),
+                                    endDateTime: Dates.addDays(schedule.endDateTime, shift) }
+                    if (schedule.recurring)
+                        repository.editOccurrence(schedule.seriesId, schedule.occurrenceDate, "this", moved)
+                    else
+                        repository.saveSchedule(Object.assign({ id: schedule.id }, moved), true, {})
                 }
                 return
             }
@@ -186,7 +193,7 @@ Controls.Pane {
                 openSchedule(taskId, null, slot.key, slot.minute)
                 return
             }
-            const fields = { id: schedule.id }
+            const fields = schedule.recurring ? {} : { id: schedule.id }
             if (edge === "start") {
                 fields.startDateTime = instant.toISOString()
             } else if (edge === "end") {
@@ -196,7 +203,10 @@ Controls.Pane {
                 fields.startDateTime = instant.toISOString()
                 fields.endDateTime = new Date(instant.getTime() + duration).toISOString()
             }
-            repository.saveSchedule(fields, true, {})
+            if (schedule.recurring)
+                repository.editOccurrence(schedule.seriesId, schedule.occurrenceDate, "this", fields)
+            else
+                repository.saveSchedule(fields, true, {})
         })
     }
 
@@ -289,10 +299,12 @@ Controls.Pane {
         UiMenuItem {
             objectName: "toggleCalendarStatus"
             tokens: theme
-            text: eventMenu.task?.status === "Done" ? "Reopen task" : "Mark completed"
+            text: (view.selectedEvent?.recurring ? view.selectedEvent.done : eventMenu.task?.status === "Done") ? "Reopen task" : "Mark completed"
             enabled: !!eventMenu.task
-            onTriggered: view.repository.editTask(eventMenu.task.id,
-                { status: eventMenu.task.status === "Done" ? "To Do" : "Done" })
+            onTriggered: view.selectedEvent?.recurring
+                ? view.repository.setOccurrenceDone(view.selectedEvent.seriesId, view.selectedEvent.occurrenceDate, !view.selectedEvent.done)
+                : view.repository.editTask(eventMenu.task.id,
+                    { status: eventMenu.task.status === "Done" ? "To Do" : "Done" })
         }
         UiMenuItem {
             objectName: "removeCalendarSchedule"
@@ -322,10 +334,22 @@ Controls.Pane {
         modal: true
         dim: false
         standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
-        onAccepted: view.repository.removeSchedule(view.selectedEvent.id)
-        contentItem: Label {
-            text: "The task and its other schedules will be kept."
-            wrapMode: Text.WordWrap
+        onAccepted: view.selectedEvent.recurring
+            ? view.repository.removeOccurrence(view.selectedEvent.seriesId, view.selectedEvent.occurrenceDate,
+                                               ["this", "following", "all"][removeScope.currentIndex])
+            : view.repository.removeSchedule(view.selectedEvent.id)
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: "The task and its other schedules will be kept."
+                wrapMode: Text.WordWrap
+            }
+            Controls.ComboBox {
+                id: removeScope
+                Layout.fillWidth: true
+                visible: !!view.selectedEvent?.recurring
+                model: ["This event", "This and following events", "All events"]
+            }
         }
     }
 
@@ -858,6 +882,7 @@ Controls.Pane {
         property var block: null
         property string dayKey: ""
         readonly property var task: view.taskById.get(schedule.taskId)
+        readonly property bool done: schedule.recurring ? schedule.done : task?.status === "Done"
         readonly property real gripHeight: height >= 25 ? 5 : 3
         readonly property var categoryRecord: view.categoryById.get(task?.categoryId)
         readonly property color category: theme.categoryColor(categoryRecord?.color ?? theme.accent)
@@ -960,10 +985,10 @@ Controls.Pane {
             spacing: 0
             Label {
                 width: parent.width
-                text: (event.task?.status === "Done" ? "✓ " : "") + (event.task?.title ?? "")
+                text: (event.done ? "✓ " : "") + (event.schedule.recurring ? "↻ " : "") + (event.task?.title ?? "")
                 elide: Text.ElideRight
                 font.weight: Font.DemiBold
-                font.strikeout: event.task?.status === "Done"
+                font.strikeout: event.done
                 font.pixelSize: 11
             }
             Label {

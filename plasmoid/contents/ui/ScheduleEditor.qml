@@ -23,6 +23,46 @@ Controls.Dialog {
     property bool datesOnly: false
     property bool categoryChanged: false
     property bool customDuration: false
+    property string repeatFreq: "none"
+    property int repeatInterval: 1
+    property var repeatDays: []
+    property string repeatEnd: "never"
+    property string untilDay: ""
+    property int repeatCount: 10
+    property int scopeIndex: 0
+    readonly property var freqIds: ["none", "daily", "weekly", "weekdays", "monthly", "custom"]
+    readonly property var scopeIds: ["this", "following", "all"]
+    readonly property bool repeating: repeatFreq !== "none" && (!recurringOriginal || scopeIndex !== 0)
+    readonly property string recurrenceSummary: {
+        if (recurringOriginal && scopeIndex === 0)
+            return "Only this event changes."
+        if (repeatFreq === "none")
+            return ""
+        const names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        const n = repeatInterval
+        const startDay = firstDay ? (Dates.dayDate(firstDay).getDay() + 6) % 7 : 0
+        let text
+        if (repeatFreq === "daily")
+            text = n === 1 ? "Every day" : "Every " + n + " days"
+        else if (repeatFreq === "weekdays")
+            text = "Every weekday (Mon–Fri)"
+        else if (repeatFreq === "monthly")
+            text = (n === 1 ? "Every month" : "Every " + n + " months") + " on day " + (firstDay ? Dates.dayDate(firstDay).getDate() : "")
+        else {
+            const days = repeatFreq === "custom" && repeatDays.length
+                ? repeatDays.slice().sort().map(day => names[day - 1]) : [names[startDay]]
+            text = (n === 1 ? "Every week" : "Every " + n + " weeks") + " on " + days.join(", ")
+        }
+        if (repeatEnd === "until")
+            text += ", until " + (untilDay || Dates.addDays(firstDay, 30))
+        else if (repeatEnd === "count")
+            text += ", " + repeatCount + (repeatCount === 1 ? " time" : " times")
+        return text
+    }
+    readonly property bool recurringOriginal: !!original?.recurrence
+    readonly property string seriesId: original?.seriesId ?? original?.id ?? ""
+    readonly property string occurrenceDay: original?.occurrenceDate
+        ?? (original ? (original.isAllDay ? original.startDateTime : Dates.dayKey(new Date(original.startDateTime))) : "")
     readonly property var chosenTask: repository.tasks.find(task => task.id === selectedTaskId)
     readonly property var previewRange: timeRange()
     readonly property int durationMinutes: previewRange ? Math.round((previewRange.to - previewRange.from) / 60000) : 0
@@ -65,6 +105,14 @@ Controls.Dialog {
         customDuration = false
         category.selectedId = Qt.binding(() => editor.chosenTask?.categoryId ?? Tasks.defaultCategory(editor.repository.categories))
         datesOnly = original?.isAllDay ?? false
+        const rule = original?.recurrence
+        repeatFreq = rule?.freq ?? "none"
+        repeatInterval = rule?.interval ?? 1
+        repeatDays = rule?.days ? Array.from(rule.days) : []
+        repeatEnd = rule?.endType ?? "never"
+        untilDay = rule?.until ?? ""
+        repeatCount = rule?.count ?? 10
+        scopeIndex = 0
         const start = original && !datesOnly ? new Date(original.startDateTime) : Dates.timeOn(defaultDay, defaultMinute)
         const end = original && !datesOnly ? new Date(original.endDateTime) : Dates.timeOn(defaultDay, defaultMinute + 60)
         firstDay = datesOnly ? original.startDateTime : start ? Dates.dayKey(start) : defaultDay
@@ -123,6 +171,19 @@ Controls.Dialog {
             setDuration(duration)
     }
 
+    function buildRule() {
+        if (repeatFreq === "none")
+            return null
+        const rule = { freq: repeatFreq, interval: repeatFreq === "weekdays" ? 1 : repeatInterval, endType: repeatEnd }
+        if (repeatFreq === "custom")
+            rule.days = repeatDays.length ? repeatDays.slice().sort() : [Dates.dayDate(firstDay).getDay() || 7]
+        if (repeatEnd === "until")
+            rule.until = untilDay || Dates.addDays(firstDay, 30)
+        if (repeatEnd === "count")
+            rule.count = repeatCount
+        return rule
+    }
+
     function submit() {
         validation = ""
         if (!previewRange) {
@@ -135,6 +196,24 @@ Controls.Dialog {
             validation = "Enter a task title and choose a category."
             return
         }
+        const rule = buildRule()
+        if (rule?.until && rule.until < firstDay) {
+            validation = "The repeat end date must not be before the first event."
+            return
+        }
+        if (recurringOriginal) {
+            const change = { startDateTime: previewRange.start, endDateTime: previewRange.end, isAllDay: datesOnly }
+            const scope = scopeIds[scopeIndex]
+            if (scope !== "this")
+                change.recurrence = rule
+            if (categoryChanged)
+                change.categoryId = category.selectedId
+            if (repository.editOccurrence(seriesId, occurrenceDay, scope, change))
+                close()
+            else
+                validation = repository.error
+            return
+        }
         const fields = { id: original?.id ?? repository.newId(), taskId: taskId || task.id,
                          startDateTime: previewRange.start, endDateTime: previewRange.end, isAllDay: datesOnly }
         if (original) {
@@ -143,6 +222,8 @@ Controls.Dialog {
                     delete fields[key]
             }
         }
+        if (rule)
+            fields.recurrence = rule
         if (taskId && categoryChanged)
             fields.categoryId = category.selectedId
         if (repository.saveSchedule(fields, original !== null, task))
@@ -181,7 +262,7 @@ Controls.Dialog {
     header: Text {
         topPadding: 12
         leftPadding: 12
-        bottomPadding: 5
+        bottomPadding: 8
         text: editor.original ? "Edit schedule" : "Schedule task"
         color: editor.tokens.ink
         font.pixelSize: 16
@@ -198,216 +279,364 @@ Controls.Dialog {
         ColumnLayout {
             id: form
             width: editor.contentItem.width
-            spacing: 5
+            spacing: 10
 
-            Picker {
-                id: schedulePicker
-                objectName: "taskSchedules"
-                visible: editor.taskSchedules.length > 0
-                Layout.fillWidth: true
-                Accessible.name: "Manage existing schedules"
-                model: ["＋ Add schedule"].concat(editor.taskSchedules.map(schedule => Dates.summary(schedule)))
-                onActivated: index => editor.load(index > 0 ? editor.taskSchedules[index - 1] : null)
-            }
-            Text {
-                visible: editor.lockedTaskId !== "" || editor.original !== null
-                Layout.fillWidth: true
-                text: editor.choices.find(task => task.id === (editor.original?.taskId ?? editor.lockedTaskId))?.title ?? "Task unavailable"
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                color: editor.tokens.secondary
-            }
-            Picker {
-                id: taskPicker
-                objectName: "scheduleTaskPicker"
-                visible: !editor.lockedTaskId && !editor.original
-                Layout.fillWidth: true
-                Accessible.name: "Task to schedule"
-                textRole: "title"
-                valueRole: "id"
-                model: editor.choices
-                currentIndex: editor.choices.findIndex(task => task.id === editor.selectedTaskId)
-                onActivated: {
-                    editor.selectedTaskId = currentValue
-                    editor.categoryChanged = false
-                    category.selectedId = Qt.binding(() => editor.chosenTask?.categoryId ?? Tasks.defaultCategory(editor.repository.categories))
+            Card {
+                title: "Task"
+                Picker {
+                    id: schedulePicker
+                    objectName: "taskSchedules"
+                    visible: editor.taskSchedules.length > 0
+                    Layout.fillWidth: true
+                    Accessible.name: "Manage existing schedules"
+                    model: ["＋ Add schedule"].concat(editor.taskSchedules.map(schedule => Dates.summary(schedule)))
+                    onActivated: index => editor.load(index > 0 ? editor.taskSchedules[index - 1] : null)
                 }
-            }
-            Field {
-                id: newTitle
-                objectName: "scheduleNewTitle"
-                visible: taskPicker.visible && !editor.selectedTaskId
-                placeholderText: "New task title"
-                Accessible.name: placeholderText
-                maximumLength: Tasks.titleLimit
-                Layout.fillWidth: true
-            }
-            CategorySelector {
-                id: category
-                objectName: "scheduleCategory"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                tokens: editor.tokens
-                categories: editor.repository.categories
-                onCreateRequested: customCategory.begin("", false)
-                onCategoryChosen: editor.categoryChanged = true
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                PlannerDatePicker {
-                    objectName: "scheduleStartDate"
+                Text {
+                    visible: editor.lockedTaskId !== "" || editor.original !== null
+                    Layout.fillWidth: true
+                    text: editor.choices.find(task => task.id === (editor.original?.taskId ?? editor.lockedTaskId))?.title ?? "Task unavailable"
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: editor.tokens.secondary
+                }
+                Picker {
+                    id: taskPicker
+                    objectName: "scheduleTaskPicker"
+                    visible: !editor.lockedTaskId && !editor.original
+                    Layout.fillWidth: true
+                    Accessible.name: "Task to schedule"
+                    textRole: "title"
+                    valueRole: "id"
+                    model: editor.choices
+                    currentIndex: editor.choices.findIndex(task => task.id === editor.selectedTaskId)
+                    onActivated: {
+                        editor.selectedTaskId = currentValue
+                        editor.categoryChanged = false
+                        category.selectedId = Qt.binding(() => editor.chosenTask?.categoryId ?? Tasks.defaultCategory(editor.repository.categories))
+                    }
+                }
+                Field {
+                    id: newTitle
+                    objectName: "scheduleNewTitle"
+                    visible: taskPicker.visible && !editor.selectedTaskId
+                    placeholderText: "New task title"
+                    Accessible.name: placeholderText
+                    maximumLength: Tasks.titleLimit
+                    Layout.fillWidth: true
+                }
+                CategorySelector {
+                    id: category
+                    objectName: "scheduleCategory"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     tokens: editor.tokens
-                    day: editor.firstDay
-                    caption: "Start date"
-                    popupParent: editor.contentItem
-                    onChosen: day => editor.changeStart(day, editor.startMinute)
-                }
-                PlannerDatePicker {
-                    objectName: "scheduleEndDate"
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    tokens: editor.tokens
-                    day: editor.lastDay
-                    caption: editor.datesOnly ? "Last day" : "End date"
-                    popupParent: editor.contentItem
-                    onChosen: day => editor.lastDay = day
+                    categories: editor.repository.categories
+                    onCreateRequested: customCategory.begin("", false)
+                    onCategoryChosen: editor.categoryChanged = true
                 }
             }
-            Controls.Switch {
-                id: allDay
-                objectName: "scheduleAllDay"
-                text: "All day"
-                checked: editor.datesOnly
-                onToggled: editor.datesOnly = checked
-                indicator: Rectangle {
-                    x: allDay.leftPadding
-                    y: (allDay.height - height) / 2
-                    implicitWidth: 35; implicitHeight: 20
-                    radius: height / 2
-                    color: allDay.checked ? editor.tokens.accentFill : editor.tokens.secondarySurface
-                    border.color: allDay.visualFocus ? editor.tokens.accent : editor.tokens.border
-                    Rectangle {
-                        x: allDay.checked ? parent.width - width - 3 : 3
-                        y: 3; width: 14; height: 14; radius: 7
-                        color: editor.tokens.accentInk
-                        Behavior on x { NumberAnimation { duration: 130 } }
-                    }
-                }
-            }
-            RowLayout {
-                visible: !editor.datesOnly
-                Layout.fillWidth: true
-                spacing: 8
-                ColumnLayout {
+            Card {
+                title: "Date & Time"
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Text { text: "Start time"; color: editor.tokens.secondary; font.pixelSize: 11 }
-                    WheelTimePicker {
+                    PlannerDatePicker {
+                        objectName: "scheduleStartDate"
                         Layout.fillWidth: true
-                        objectName: "scheduleStartTime"
+                        Layout.minimumWidth: 0
                         tokens: editor.tokens
-                        minute: editor.startMinute
-                        showSlider: editor.width >= 340
-                        onChosen: value => editor.changeStart(editor.firstDay, value)
+                        day: editor.firstDay
+                        caption: "Start date"
+                        popupParent: editor.contentItem
+                        onChosen: day => editor.changeStart(day, editor.startMinute)
                     }
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Text { text: "End time"; color: editor.tokens.secondary; font.pixelSize: 11 }
-                    WheelTimePicker {
+                    PlannerDatePicker {
+                        objectName: "scheduleEndDate"
                         Layout.fillWidth: true
-                        objectName: "scheduleEndTime"
+                        Layout.minimumWidth: 0
                         tokens: editor.tokens
-                        minute: editor.endMinute
-                        showSlider: editor.width >= 340
-                        onChosen: value => editor.endMinute = value
+                        day: editor.lastDay
+                        caption: editor.datesOnly ? "Last day" : "End date"
+                        popupParent: editor.contentItem
+                        onChosen: day => editor.lastDay = day
                     }
                 }
-            }
-            Flow {
-                objectName: "durationPresets"
-                visible: !editor.datesOnly
-                Layout.fillWidth: true
-                spacing: 4
-                Repeater {
-                    model: [{name:"15m", length:15}, {name:"30m", length:30}, {name:"1h", length:60},
-                            {name:"1.5h", length:90}, {name:"2h", length:120}]
-                    delegate: UiButton {
-                        required property var modelData
-                        tokens: editor.tokens
-                        objectName: "duration/" + modelData.length
-                        text: modelData.name
-                        controlHeight: 25
-                        checked: editor.durationMinutes === modelData.length && !editor.customDuration
-                        onClicked: {
-                            editor.customDuration = false
-                            editor.setDuration(modelData.length)
+                Divider {}
+                Controls.Switch {
+                    id: allDay
+                    objectName: "scheduleAllDay"
+                    text: "All day"
+                    checked: editor.datesOnly
+                    onToggled: editor.datesOnly = checked
+                    indicator: Rectangle {
+                        x: allDay.leftPadding
+                        y: (allDay.height - height) / 2
+                        implicitWidth: 35; implicitHeight: 20
+                        radius: height / 2
+                        color: allDay.checked ? editor.tokens.accentFill : editor.tokens.secondarySurface
+                        border.color: allDay.visualFocus ? editor.tokens.accent : editor.tokens.border
+                        Rectangle {
+                            x: allDay.checked ? parent.width - width - 3 : 3
+                            y: 3; width: 14; height: 14; radius: 7
+                            color: editor.tokens.accentInk
+                            Behavior on x { NumberAnimation { duration: 130 } }
                         }
                     }
                 }
-                UiButton {
-                    text: "Custom"; controlHeight: 25; tokens: editor.tokens; checked: editor.customDuration
-                    onClicked: editor.customDuration = !editor.customDuration
-                }
-            }
-            RowLayout {
-                visible: editor.customDuration && !editor.datesOnly
-                UiButton {
-                    text: "−15m"; tokens: editor.tokens; controlHeight: 25
-                    enabled: editor.durationMinutes > 15
-                    onClicked: editor.setDuration(editor.durationMinutes - 15)
-                }
-                UiButton {
-                    text: "+15m"; tokens: editor.tokens; controlHeight: 25
-                    onClicked: editor.setDuration(Math.max(0, editor.durationMinutes) + 15)
-                }
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-                UiButton {
-                    objectName: "schedulePreview"
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: false
-                    Accessible.role: Accessible.StaticText
+                Divider { visible: !editor.datesOnly }
+                RowLayout {
+                    visible: !editor.datesOnly
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    tokens: editor.tokens
-                    checked: true
-                    decorativeAccent: category.selected?.color ?? ""
-                    leadingGlyph: category.selected?.icon ?? "tag"
-                    text: (editor.chosenTask?.title || newTitle.text || "Task preview")
-                        + (category.selected ? " · " + category.selected.name : "")
+                    spacing: 8
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Text { text: "Start time"; color: editor.tokens.secondary; font.pixelSize: 11 }
+                        WheelTimePicker {
+                            Layout.fillWidth: true
+                            objectName: "scheduleStartTime"
+                            tokens: editor.tokens
+                            minute: editor.startMinute
+                            showSlider: editor.width >= 340
+                            onChosen: value => editor.changeStart(editor.firstDay, value)
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Text { text: "End time"; color: editor.tokens.secondary; font.pixelSize: 11 }
+                        WheelTimePicker {
+                            Layout.fillWidth: true
+                            objectName: "scheduleEndTime"
+                            tokens: editor.tokens
+                            minute: editor.endMinute
+                            showSlider: editor.width >= 340
+                            onChosen: value => editor.endMinute = value
+                        }
+                    }
                 }
+                Flow {
+                    objectName: "durationPresets"
+                    visible: !editor.datesOnly
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Repeater {
+                        model: [{name:"15m", length:15}, {name:"30m", length:30}, {name:"1h", length:60},
+                                {name:"1.5h", length:90}, {name:"2h", length:120}]
+                        delegate: UiButton {
+                            required property var modelData
+                            tokens: editor.tokens
+                            objectName: "duration/" + modelData.length
+                            text: modelData.name
+                            controlHeight: 25
+                            checked: editor.durationMinutes === modelData.length && !editor.customDuration
+                            onClicked: {
+                                editor.customDuration = false
+                                editor.setDuration(modelData.length)
+                            }
+                        }
+                    }
+                    UiButton {
+                        text: "Custom"; controlHeight: 25; tokens: editor.tokens; checked: editor.customDuration
+                        onClicked: editor.customDuration = !editor.customDuration
+                    }
+                }
+                RowLayout {
+                    visible: editor.customDuration && !editor.datesOnly
+                    UiButton {
+                        text: "−15m"; tokens: editor.tokens; controlHeight: 25
+                        enabled: editor.durationMinutes > 15
+                        onClicked: editor.setDuration(editor.durationMinutes - 15)
+                    }
+                    UiButton {
+                        text: "+15m"; tokens: editor.tokens; controlHeight: 25
+                        onClicked: editor.setDuration(Math.max(0, editor.durationMinutes) + 15)
+                    }
+                }
+            }
+            Card {
+                title: "Recurrence"
                 Text {
-                    Layout.fillWidth: true
-                    text: editor.firstDay ? editor.firstDay + (editor.lastDay !== editor.firstDay ? " → " + editor.lastDay : "")
-                        + (editor.datesOnly ? " · All day" : " · " + Dates.timeText(editor.startMinute) + "–"
-                            + Dates.timeText(editor.endMinute) + (editor.durationMinutes > 0
-                                ? " · " + editor.durationMinutes + " min" : "")) : ""
+                    visible: editor.recurringOriginal
+                    text: "Apply changes to"
                     color: editor.tokens.secondary
                     font.pixelSize: 11
-                    wrapMode: Text.WordWrap
                 }
-                Text {
-                    visible: editor.overlaps
-                    text: "Overlaps an existing schedule"
-                    color: editor.tokens.warning
-                    font.pixelSize: 11
+                ColumnLayout {
+                    visible: editor.recurringOriginal
+                    spacing: 0
+                    Repeater {
+                        model: ["This event", "This and following events", "All events"]
+                        Radio {
+                            required property int index
+                            required property string modelData
+                            objectName: "scope" + index
+                            text: modelData
+                            checked: editor.scopeIndex === index
+                            onClicked: editor.scopeIndex = index
+                        }
+                    }
+                }
+                Divider { visible: editor.recurringOriginal && editor.scopeIndex !== 0 }
+                Picker {
+                    objectName: "scheduleRepeat"
+                    visible: !editor.recurringOriginal || editor.scopeIndex !== 0
+                    Layout.fillWidth: true
+                    Accessible.name: "Repeat"
+                    model: ["Does not repeat", "Daily", "Weekly", "Weekdays", "Monthly", "Custom"]
+                    icons: editor.freqIds
+                    currentIndex: Math.max(0, editor.freqIds.indexOf(editor.repeatFreq))
+                    onActivated: index => editor.repeatFreq = editor.freqIds[index]
+                }
+                RowLayout {
+                    visible: editor.repeating && editor.repeatFreq !== "weekdays"
+                    spacing: 8
+                    Text { text: "Every"; color: editor.tokens.secondary; font.pixelSize: 12 }
+                    Stepper {
+                        objectName: "scheduleInterval"
+                        value: editor.repeatInterval
+                        from: 1; to: 99
+                        onMoved: v => editor.repeatInterval = v
+                    }
+                    Text {
+                        text: ({ daily: "day(s)", weekly: "week(s)", custom: "week(s)", monthly: "month(s)" })[editor.repeatFreq] ?? ""
+                        color: editor.tokens.secondary; font.pixelSize: 12
+                    }
+                }
+                RowLayout {
+                    visible: editor.repeating && editor.repeatFreq === "custom"
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Repeater {
+                        model: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                        Controls.AbstractButton {
+                            id: dayToggle
+                            required property int index
+                            required property string modelData
+                            objectName: "repeatDay" + (index + 1)
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 38
+                            Layout.preferredHeight: 30
+                            Layout.minimumWidth: 20
+                            checkable: false
+                            hoverEnabled: true
+                            readonly property bool on: editor.repeatDays.includes(index + 1)
+                            Accessible.name: modelData
+                            Accessible.checked: on
+                            onClicked: editor.repeatDays = on
+                                ? editor.repeatDays.filter(day => day !== index + 1)
+                                : editor.repeatDays.concat([index + 1])
+                            contentItem: Text {
+                                text: dayToggle.modelData.charAt(0)
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: dayToggle.on ? editor.tokens.accentInk : editor.tokens.ink
+                            }
+                            background: Rectangle {
+                                radius: height / 2
+                                color: dayToggle.on ? editor.tokens.accentFill
+                                       : dayToggle.hovered ? editor.tokens.hover : editor.tokens.secondarySurface
+                                border.color: dayToggle.visualFocus ? editor.tokens.accent : "transparent"
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: editor.repeating
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Picker {
+                        objectName: "scheduleRepeatEnd"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Accessible.name: "Repeat ends"
+                        model: ["Never ends", "Until date", "After N times"]
+                        icons: ["none", "calendar", "daily"]
+                        currentIndex: ["never", "until", "count"].indexOf(editor.repeatEnd)
+                        onActivated: index => {
+                            editor.repeatEnd = ["never", "until", "count"][index]
+                            if (editor.repeatEnd === "until" && !editor.untilDay)
+                                editor.untilDay = Dates.addDays(editor.firstDay, 30)
+                        }
+                    }
+                    PlannerDatePicker {
+                        visible: editor.repeatEnd === "until"
+                        Layout.preferredWidth: 140
+                        Layout.minimumWidth: 0
+                        tokens: editor.tokens
+                        day: editor.untilDay
+                        caption: "Until"
+                        popupParent: editor.contentItem
+                        onChosen: day => editor.untilDay = day
+                    }
+                    Stepper {
+                        visible: editor.repeatEnd === "count"
+                        value: editor.repeatCount
+                        from: 1; to: 999
+                        onMoved: v => editor.repeatCount = v
+                    }
+                }
+            }
+            Card {
+                title: "Summary"
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    UiButton {
+                        objectName: "schedulePreview"
+                        focusPolicy: Qt.NoFocus
+                        hoverEnabled: false
+                        Accessible.role: Accessible.StaticText
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        tokens: editor.tokens
+                        checked: true
+                        decorativeAccent: category.selected?.color ?? ""
+                        leadingGlyph: category.selected?.icon ?? "tag"
+                        text: (editor.chosenTask?.title || newTitle.text || "Task preview")
+                            + (category.selected ? " · " + category.selected.name : "")
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: editor.firstDay ? editor.firstDay + (editor.lastDay !== editor.firstDay ? " → " + editor.lastDay : "")
+                            + (editor.datesOnly ? " · All day" : " · " + Dates.timeText(editor.startMinute) + "–"
+                                + Dates.timeText(editor.endMinute) + (editor.durationMinutes > 0
+                                    ? " · " + editor.durationMinutes + " min" : "")) : ""
+                        color: editor.tokens.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: editor.recurrenceSummary !== ""
+                        text: "↻ " + editor.recurrenceSummary
+                        color: editor.tokens.secondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
+                    Text {
+                        visible: editor.overlaps
+                        text: "Overlaps an existing schedule"
+                        color: editor.tokens.warning
+                        font.pixelSize: 11
+                    }
                 }
             }
             Text {
                 Layout.fillWidth: true
                 visible: text !== ""
-                text: editor.confirmingRemoval ? "Remove this schedule? The task will be kept." : editor.validation
+                text: editor.confirmingRemoval ? (editor.recurringOriginal
+                    ? "Remove " + ["this event", "this and following events", "all events"][editor.scopeIndex] + "? The task will be kept."
+                    : "Remove this schedule? The task will be kept.") : editor.validation
                 color: editor.tokens.danger
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
         }
+    }
+
     }
 
     footer: RowLayout {
@@ -423,7 +652,9 @@ Controls.Dialog {
             onClicked: {
                 if (!editor.confirmingRemoval)
                     editor.confirmingRemoval = true
-                else if (editor.repository.removeSchedule(editor.original.id))
+                else if (editor.recurringOriginal
+                         ? editor.repository.removeOccurrence(editor.seriesId, editor.occurrenceDay, editor.scopeIds[editor.scopeIndex])
+                         : editor.repository.removeSchedule(editor.original.id))
                     editor.close()
                 else {
                     editor.confirmingRemoval = false
@@ -452,26 +683,96 @@ Controls.Dialog {
         }
     }
 
-    component Picker: Controls.ComboBox {
-        id: dropdown
-        implicitHeight: 34
+    component Picker: UiDropdown {
+        tokens: editor.tokens
+    }
+
+    component Divider: Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: editor.tokens.separator
+    }
+
+    component Card: Rectangle {
+        id: card
+        default property alias content: inner.data
+        property string title: ""
+        Layout.fillWidth: true
+        implicitHeight: inner.implicitHeight + 24
+        radius: editor.tokens.cardRadius
+        color: editor.tokens.background
+        border.color: editor.tokens.separator
+        ColumnLayout {
+            id: inner
+            x: 12; y: 12
+            width: parent.width - 24
+            spacing: 8
+            Text {
+                visible: card.title !== ""
+                text: card.title.toUpperCase()
+                color: editor.tokens.secondary
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.6
+            }
+        }
+    }
+
+    component Stepper: RowLayout {
+        id: stepper
+        property int value: 1
+        property int from: 1
+        property int to: 99
+        signal moved(int v)
+        spacing: 4
+        UiButton {
+            text: "−"; tokens: editor.tokens; controlHeight: 26
+            Accessible.name: "Decrease"
+            enabled: stepper.value > stepper.from
+            onClicked: stepper.moved(stepper.value - 1)
+        }
+        Text {
+            text: stepper.value
+            Layout.minimumWidth: 26
+            horizontalAlignment: Text.AlignHCenter
+            color: editor.tokens.ink
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+        }
+        UiButton {
+            text: "+"; tokens: editor.tokens; controlHeight: 26
+            Accessible.name: "Increase"
+            enabled: stepper.value < stepper.to
+            onClicked: stepper.moved(stepper.value + 1)
+        }
+    }
+
+    component Radio: Controls.RadioButton {
+        id: radio
+        implicitHeight: 28
         hoverEnabled: true
-        leftPadding: 10
-        rightPadding: 26
-        font.pixelSize: 12
-        indicator: Glyph {
-            x: dropdown.width - 21
-            y: (dropdown.height - height) / 2
-            name: "chevron"
-            tint: editor.tokens.secondary
-            width: 13; height: 13
+        spacing: 8
+        indicator: Rectangle {
+            x: radio.leftPadding
+            y: (radio.height - height) / 2
+            width: 16; height: 16; radius: 8
+            color: "transparent"
+            border.width: 1.5
+            border.color: radio.checked ? editor.tokens.accent : editor.tokens.todoRing
+            Rectangle {
+                anchors.centerIn: parent
+                width: 8; height: 8; radius: 4
+                visible: radio.checked
+                color: editor.tokens.accent
+            }
         }
-        background: Rectangle {
-            radius: 10
-            color: dropdown.hovered || dropdown.down ? editor.tokens.hover : editor.tokens.secondarySurface
-            border.color: dropdown.visualFocus ? editor.tokens.accent : "transparent"
+        contentItem: Text {
+            leftPadding: 24
+            text: radio.text
+            verticalAlignment: Text.AlignVCenter
+            color: editor.tokens.ink
+            font.pixelSize: 12
         }
-        popup.background: Rectangle { radius: 10; color: editor.tokens.surface; border.color: editor.tokens.border }
     }
 
     component Field: Controls.TextField {
