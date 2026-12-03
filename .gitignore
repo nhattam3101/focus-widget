@@ -26,6 +26,13 @@ backups/
 /build-*/
 /cmake-build-*/
 /dist/
+*.log
+*.exe
+*.zip
+__pycache__/
+*.pyc
+/Qt/
+/mingw*/
 .cache/
 .qmlcache/
 *.qmlc

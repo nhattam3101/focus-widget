@@ -1,11 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
 project(FocusPlanner VERSION 1.5.1 LANGUAGES CXX)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Qml)
-find_package(KF6Config REQUIRED)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(WIN32)
+    add_subdirectory(windows)
+    return()
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Core Qml)
+find_package(KF6Config REQUIRED)
 
 add_library(focusplannerplugin MODULE core/plugin.cpp core/repository.cpp core/repository.h core/localday.cpp core/localday.h)
 target_link_libraries(focusplannerplugin PRIVATE Qt6::Core Qt6::Qml KF6::ConfigCore)

@@ -1,7 +1,9 @@
 #include "repository.h"
 
+#ifndef Q_OS_WIN
 #include <KConfig>
 #include <KConfigGroup>
+#endif
 
 #include <QDateTime>
 #include <QDir>
@@ -175,6 +177,10 @@ QJsonObject readSnapshot(const QString &path)
 
 QString readLegacy(const QString &path, QJsonArray &tasks)
 {
+#ifdef Q_OS_WIN
+    Q_UNUSED(path); Q_UNUSED(tasks);
+    return {};
+#else
     const KConfig config(path, KConfig::SimpleConfig);
     const auto containments = config.group("Containments");
     for (const auto &containment : containments.groupList()) {
@@ -205,6 +211,7 @@ QString readLegacy(const QString &path, QJsonArray &tasks)
         }
     }
     return {};
+#endif
 }
 
 bool writePrivate(const QString &path, const QByteArray &data)
@@ -249,6 +256,9 @@ bool validSeasonalSettings(const QJsonObject &settings)
 
 QJsonArray existingPlasmaApplets()
 {
+#ifdef Q_OS_WIN
+    return {};
+#else
     const auto path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
         + "/plasma-org.kde.plasma.desktop-appletsrc";
     const KConfig config(path, KConfig::SimpleConfig);
@@ -263,6 +273,7 @@ QJsonArray existingPlasmaApplets()
         }
     }
     return ids;
+#endif
 }
 
 void changeStatus(QJsonObject &task, const QJsonValue &status)
@@ -312,7 +323,12 @@ QJsonArray eraseTasks(QJsonArray &tasks, QJsonArray &schedules, const QSet<QStri
 
 Repository::Repository(QObject *parent)
     : QObject(parent)
-    , m_directory(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/focus-planner")
+    , m_directory(QStandardPaths::writableLocation(
+#ifdef Q_OS_WIN
+        QStandardPaths::AppLocalDataLocation))
+#else
+        QStandardPaths::GenericDataLocation) + "/focus-planner")
+#endif
     , m_file(m_directory + "/planner.json")
 {
     m_reloadTimer.setSingleShot(true);
